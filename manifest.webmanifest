@@ -1,0 +1,20 @@
+{
+  "id": "./index.html",
+  "name": "Pádel Reloj",
+  "short_name": "Pádel Reloj",
+  "description": "Marcador de pádel controlado desde los controles de música.",
+  "lang": "es",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101820",
+  "theme_color": "#101820",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

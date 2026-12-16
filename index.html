@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101820">
+  <meta name="description" content="Marcador de pádel controlado desde los controles de música del reloj.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <title>Pádel Reloj</title>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">PR</div>
+      <div>
+        <p class="eyebrow">Marcador de pista</p>
+        <h1>Pádel Reloj</h1>
+      </div>
+    </header>
+
+    <nav class="view-tabs" aria-label="Secciones">
+      <button id="matchTab" class="button tab-button is-selected" type="button" aria-pressed="true">Marcador</button>
+      <button id="historyTab" class="button tab-button" type="button" aria-pressed="false">Historial</button>
+    </nav>
+
+    <p id="systemMessage" class="system-message" role="status" hidden></p>
+    <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
+
+    <section id="matchView">
+      <section class="session-panel" aria-labelledby="session-title">
+        <div class="session-copy">
+          <p class="eyebrow">Control desde la muñeca</p>
+          <h2 id="session-title">Conecta los controles de música</h2>
+        </div>
+        <button id="startButton" class="button button-start" type="button">▶ Empezar partido</button>
+        <p id="sessionStatus" class="session-status" role="status">En el reloj, abre Música después de empezar.</p>
+      </section>
+
+      <section class="scoreboard" aria-labelledby="scoreHeading">
+        <div class="board-title">
+          <div>
+            <p class="eyebrow">Partido en curso</p>
+            <h2 id="scoreHeading">Marcador</h2>
+          </div>
+          <span id="setLabel" class="set-label">Set 1</span>
+        </div>
+
+        <p id="goldenNotice" class="golden-notice" role="status" hidden></p>
+
+        <div class="score-columns" aria-hidden="true">
+          <span>Pareja</span>
+          <span>Sets</span>
+          <span>Juegos</span>
+          <span>Puntos</span>
+        </div>
+
+        <div class="team-row">
+          <div class="team-cell">
+            <span id="serveA" class="serve-indicator" aria-label="Saca" hidden>●</span>
+            <span id="teamAName" class="team-name">Nosotros</span>
+          </div>
+          <span id="setsA" class="score-value score-small">0</span>
+          <span id="gamesA" class="score-value score-small">0</span>
+          <span id="pointsA" class="score-value score-points">0</span>
+        </div>
+
+        <div class="team-row">
+          <div class="team-cell">
+            <span id="serveB" class="serve-indicator" aria-label="Saca" hidden>●</span>
+            <span id="teamBName" class="team-name">Rivales</span>
+          </div>
+          <span id="setsB" class="score-value score-small">0</span>
+          <span id="gamesB" class="score-value score-small">0</span>
+          <span id="pointsB" class="score-value score-points">0</span>
+        </div>
+
+        <div id="setHistory" class="set-history" aria-label="Sets completados"></div>
+        <p id="matchStatus" class="match-status">Listos para jugar</p>
+        <p id="serverStatus" class="server-status">Saca: Nosotros</p>
+      </section>
+
+      <section class="point-controls" aria-label="Anotar puntos">
+        <button id="pointAButton" class="button button-team button-team-a" type="button">＋ Nosotros</button>
+        <button id="pointBButton" class="button button-team button-team-b" type="button">＋ Rivales</button>
+        <button id="undoButton" class="button button-undo" type="button" disabled>↶ Deshacer</button>
+      </section>
+
+      <button id="saveMatchButton" class="button button-save" type="button">Guardar partido</button>
+      <div id="resultActions" class="export-actions" hidden>
+        <button id="finalShareButton" class="button button-secondary" type="button">Compartir</button>
+        <button id="finalCopyButton" class="button button-secondary" type="button">Copiar</button>
+        <button id="finalPdfButton" class="button button-secondary" type="button">Descargar PDF</button>
+      </div>
+
+      <details class="settings-panel">
+        <summary>Ajustes del partido</summary>
+        <div class="settings-content">
+          <label>
+            Regla a 40-40
+            <select id="ruleSelect">
+              <option value="goldenAfter">Oro tras igualadas</option>
+              <option value="golden">Punto de oro</option>
+              <option value="advantage">Ventaja</option>
+            </select>
+          </label>
+
+          <label id="goldenAfterWrap">
+            Oro en la igualada nº
+            <input id="goldenAfterInput" type="number" min="2" max="9" step="1" value="4" inputmode="numeric">
+          </label>
+
+          <label>
+            Formato
+            <select id="setsSelect">
+              <option value="1">Un set</option>
+              <option value="3">Mejor de 3 sets</option>
+            </select>
+          </label>
+
+          <label>
+            Saca primero
+            <select id="serverSelect">
+              <option value="A">Nosotros</option>
+              <option value="B">Rivales</option>
+            </select>
+          </label>
+
+          <label>
+            Nombre de la pareja 1
+            <input id="nameAInput" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+          </label>
+
+          <label>
+            Nombre de la pareja 2
+            <input id="nameBInput" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+          </label>
+
+          <label>
+            Pareja 1 · jugador 1
+            <input id="playerA1Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+          </label>
+
+          <label>
+            Pareja 1 · jugador 2
+            <input id="playerA2Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+          </label>
+
+          <label>
+            Pareja 2 · jugador 1
+            <input id="playerB1Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+          </label>
+
+          <label>
+            Pareja 2 · jugador 2
+            <input id="playerB2Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <p class="settings-note">La regla, el formato, el saque y los nombres se bloquean al anotar el primer punto. Se guardan en este dispositivo.</p>
+      </details>
+
+      <button id="newMatchButton" class="button button-new" type="button">Nuevo partido</button>
+
+      <section class="help-panel" aria-labelledby="helpTitle">
+        <h2 id="helpTitle">Cómo usar el reloj</h2>
+        <p>En el reloj, abre <strong>Música</strong>. Los controles cambian el marcador aunque el teléfono esté en segundo plano.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Botón del reloj</th><th>Acción</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>⏭ Siguiente</td><td>Punto para <span id="helpNameA">Nosotros</span></td></tr>
+              <tr><td>⏮ Anterior</td><td>Punto para <span id="helpNameB">Rivales</span></td></tr>
+              <tr><td>⏯ Reproducir / Pausa</td><td>Deshacer el último punto</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>Reglas a 40-40</h3>
+        <ul>
+          <li><strong>Oro tras igualadas:</strong> se juega con ventaja hasta la igualada elegida. En la N-ésima igualada, el siguiente punto gana el juego.</li>
+          <li><strong>Punto de oro:</strong> el siguiente punto después de la primera igualada gana el juego.</li>
+          <li><strong>Ventaja:</strong> se juega con ventaja ilimitada hasta que una pareja gane dos puntos seguidos.</li>
+        </ul>
+        <p>Al terminar se guarda el partido en el historial. En un detalle puedes compartir o copiar el resultado; <strong>Descargar PDF</strong> abre la impresión de Chrome, donde puedes elegir «Guardar como PDF».</p>
+        <p class="help-footnote">La pestaña o app de Chrome debe seguir abierta en segundo plano. Si se corta, desactiva el ahorro de batería para Chrome.</p>
+      </section>
+
+      <footer>
+        <p>Sin cuenta, anuncios ni conexión necesaria después de la primera carga.</p>
+      </footer>
+    </section>
+
+    <section id="historyView" class="history-view" aria-labelledby="historyTitle" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Solo en este dispositivo</p>
+          <h2 id="historyTitle">Historial</h2>
+        </div>
+        <button id="clearHistoryButton" class="button button-danger" type="button">Borrar todo</button>
+      </div>
+      <div id="historyList" class="history-list" aria-live="polite"></div>
+
+      <article id="historyDetail" class="history-detail" hidden>
+        <button id="backToHistoryButton" class="button button-secondary" type="button">← Volver al historial</button>
+        <h3 id="detailTitle" class="detail-title"></h3>
+        <p id="detailDate" class="detail-date"></p>
+        <p id="detailTeams" class="detail-teams"></p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Set</th><th>Resultado</th></tr></thead>
+            <tbody id="detailSets"></tbody>
+          </table>
+        </div>
+        <p id="detailWinner" class="match-status"></p>
+        <p id="detailRule" class="server-status"></p>
+        <div class="export-actions">
+          <button id="detailShareButton" class="button button-secondary" type="button">Compartir</button>
+          <button id="detailCopyButton" class="button button-secondary" type="button">Copiar</button>
+          <button id="detailPdfButton" class="button button-secondary" type="button">Descargar PDF</button>
+          <button id="detailDeleteButton" class="button button-danger" type="button">Borrar partido</button>
+        </div>
+      </article>
+    </section>
+
+    <section id="printSheet" class="print-sheet" aria-label="Hoja de resultado" hidden>
+      <p class="print-eyebrow">Pádel Reloj · Hoja de resultado</p>
+      <h1 id="printTitle">Resultado del partido</h1>
+      <p id="printDate" class="print-date"></p>
+      <h2 id="printTeams" class="print-teams"></h2>
+      <table class="print-table">
+        <thead><tr><th>Set</th><th>Resultado</th></tr></thead>
+        <tbody id="printSets"></tbody>
+      </table>
+      <p id="printWinner" class="print-winner"></p>
+      <p id="printRule" class="print-rule"></p>
+    </section>
+  </main>
+</body>
+</html>

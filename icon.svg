@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#101820"/>
+  <rect x="74" y="74" width="364" height="364" rx="104" fill="#182630" stroke="#c7f36b" stroke-width="18"/>
+  <path d="M142 152h228M142 256h228M142 360h228" fill="none" stroke="#39505b" stroke-width="14" stroke-linecap="round"/>
+  <text x="256" y="298" fill="#c7f36b" font-family="system-ui,sans-serif" font-size="128" font-weight="800" text-anchor="middle" letter-spacing="-8">PR</text>
+  <circle cx="365" cy="147" r="20" fill="#70d7f0"/>
+</svg>
