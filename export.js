@@ -10,6 +10,11 @@ function formatLocalDate(value) {
 
 function formatSet(set) {
   const score = set.A + "-" + set.B;
+  if (set.stb) {
+    return Math.max(set.A, set.B) >= 10 && Math.abs(set.A - set.B) >= 2
+      ? score + " (súper TB)"
+      : "STB " + score;
+  }
   return set.tb ? score + " (" + set.tb.A + "-" + set.tb.B + ")" : score;
 }
 

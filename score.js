@@ -33,7 +33,8 @@ export function normalizeSettings(input = {}) {
       ? source.goldenAfterDeuce
       : 4,
     bestOf: source.bestOf === 1 ? 1 : 3,
-    firstServer: source.firstServer === "B" ? "B" : "A",
+    finalSet: ["set", "super10"].includes(source.finalSet) ? source.finalSet : "set",
+    firstServer: ["A", "B", "rally"].includes(source.firstServer) ? source.firstServer : "rally",
     names: {
       A: sanitizeTeamName(rawNames.A, "Nosotros"),
       B: sanitizeTeamName(rawNames.B, "Rivales")
@@ -47,6 +48,7 @@ function copySettings(settings) {
     deuceRule: settings.deuceRule,
     goldenAfterDeuce: settings.goldenAfterDeuce,
     bestOf: settings.bestOf,
+    finalSet: settings.finalSet || "set",
     firstServer: settings.firstServer,
     names: { A: settings.names.A, B: settings.names.B },
     players: {
@@ -59,11 +61,12 @@ function copySettings(settings) {
 function copySet(set) {
   const result = { A: set.A, B: set.B };
   if (set.tb) result.tb = { A: set.tb.A, B: set.tb.B };
+  if (set.stb) result.stb = true;
   return result;
 }
 
 export function copyMatch(state) {
-  return {
+  const result = {
     version: 2,
     settings: copySettings(state.settings),
     sets: state.sets.map(copySet),
@@ -73,8 +76,21 @@ export function copyMatch(state) {
     tieBreakPoints: { A: state.tieBreakPoints.A, B: state.tieBreakPoints.B },
     deuceCount: state.deuceCount,
     server: state.server,
-    matchWinner: state.matchWinner
+    matchWinner: state.matchWinner,
+    serverOrder: state.serverOrder ? { A: state.serverOrder.A, B: state.serverOrder.B } : { A: 0, B: 0 }
   };
+  if (state.firstServer === "A" || state.firstServer === "B") result.firstServer = state.firstServer;
+  if (state.startedAt !== undefined) result.startedAt = state.startedAt;
+  if (Array.isArray(state.setEndedAt)) result.setEndedAt = [...state.setEndedAt];
+  if (state.log !== undefined) result.log = state.log;
+  if (state.logComplete !== undefined) result.logComplete = state.logComplete;
+  if (state.timeWarnings) {
+    result.timeWarnings = {
+      tenMinutes: state.timeWarnings.tenMinutes,
+      expired: state.timeWarnings.expired
+    };
+  }
+  return result;
 }
 
 export function createInitialState(settings = {}) {
@@ -88,13 +104,27 @@ export function createInitialState(settings = {}) {
     points: { A: 0, B: 0 },
     tieBreakPoints: { A: 0, B: 0 },
     deuceCount: 0,
-    server: normalized.firstServer,
-    matchWinner: null
+    server: normalized.firstServer === "rally" ? null : normalized.firstServer,
+    matchWinner: null,
+    serverOrder: { A: 0, B: 0 },
+    log: "",
+    logComplete: true,
+    timeWarnings: { tenMinutes: false, expired: false },
+    ...(normalized.firstServer === "rally" ? {} : { firstServer: normalized.firstServer })
   };
 }
 
+export function isSuperTieBreak(state) {
+  return state.matchWinner === null && state.settings.bestOf === 3 &&
+    state.settings.finalSet === "super10" && state.setsWon.A === 1 && state.setsWon.B === 1;
+}
+
 export function isTieBreak(state) {
-  return state.matchWinner === null && state.games.A === 6 && state.games.B === 6;
+  return state.matchWinner === null && ((state.games.A === 6 && state.games.B === 6) || isSuperTieBreak(state));
+}
+
+export function isServeDraw(state) {
+  return state.server === null && state.matchWinner === null;
 }
 
 export function isGoldenPointActive(state) {
@@ -105,11 +135,49 @@ export function isGoldenPointActive(state) {
 }
 
 export function getServingTeam(state) {
+  if (isServeDraw(state)) return null;
   if (!isTieBreak(state)) return state.server;
   const totalPlayed = state.tieBreakPoints.A + state.tieBreakPoints.B;
   if (totalPlayed === 0) return state.server;
   const sequenceBlock = Math.floor((totalPlayed - 1) / 2);
   return sequenceBlock % 2 === 0 ? otherSide(state.server) : state.server;
+}
+
+export function getServingPlayer(state) {
+  const side = getServingTeam(state);
+  if (side === null || state.matchWinner !== null) return null;
+  const order = state.serverOrder && (state.serverOrder.A === 0 || state.serverOrder.A === 1) &&
+    (state.serverOrder.B === 0 || state.serverOrder.B === 1)
+    ? state.serverOrder
+    : { A: 0, B: 0 };
+  const completedGames = state.sets.reduce((sum, set) => sum + set.A + set.B, 0) + state.games.A + state.games.B;
+  let turn = completedGames;
+  if (isTieBreak(state)) {
+    turn += Math.ceil((state.tieBreakPoints.A + state.tieBreakPoints.B) / 2);
+  }
+  return (order[side] + Math.floor(turn / 2)) % 2;
+}
+
+export function shouldChangeEnds(prev, next) {
+  if (!prev || !next || prev.matchWinner !== null || next.matchWinner !== null ||
+      isServeDraw(prev) || isServeDraw(next)) return false;
+
+  if (isTieBreak(prev)) {
+    const previousPoints = prev.tieBreakPoints.A + prev.tieBreakPoints.B;
+    if (next.sets.length > prev.sets.length) return true;
+    if (!isTieBreak(next)) return false;
+    const nextPoints = next.tieBreakPoints.A + next.tieBreakPoints.B;
+    return nextPoints > previousPoints && nextPoints % 6 === 0;
+  }
+
+  if (next.sets.length > prev.sets.length) {
+    const completedSet = next.sets[next.sets.length - 1];
+    return Boolean(completedSet && (completedSet.A + completedSet.B) % 2 === 1);
+  }
+  if (next.sets.length !== prev.sets.length) return false;
+  const previousGames = prev.games.A + prev.games.B;
+  const nextGames = next.games.A + next.games.B;
+  return nextGames === previousGames + 1 && nextGames % 2 === 1;
 }
 
 function otherSide(side) {
@@ -120,9 +188,11 @@ function hasSetWon(games) {
   return (games.A >= 6 || games.B >= 6) && Math.abs(games.A - games.B) >= 2;
 }
 
-function registerSet(state, nextServer, tieBreakScore = null) {
-  const completed = { A: state.games.A, B: state.games.B };
-  if (tieBreakScore) completed.tb = { A: tieBreakScore.A, B: tieBreakScore.B };
+function registerSet(state, nextServer, tieBreakScore = null, now = undefined, superTieBreak = false) {
+  const completed = superTieBreak
+    ? { A: tieBreakScore.A, B: tieBreakScore.B, stb: true }
+    : { A: state.games.A, B: state.games.B };
+  if (tieBreakScore && !superTieBreak) completed.tb = { A: tieBreakScore.A, B: tieBreakScore.B };
   state.sets.push(completed);
   const winner = completed.A > completed.B ? "A" : "B";
   state.setsWon[winner] += 1;
@@ -135,21 +205,30 @@ function registerSet(state, nextServer, tieBreakScore = null) {
   state.tieBreakPoints = { A: 0, B: 0 };
   state.deuceCount = 0;
   state.server = nextServer;
+  if (Number.isSafeInteger(now) && now >= 0) {
+    if (!Array.isArray(state.setEndedAt)) state.setEndedAt = [];
+    const previousEnd = state.setEndedAt.length ? state.setEndedAt[state.setEndedAt.length - 1] : 0;
+    state.setEndedAt.push(Math.max(now, state.startedAt || 0, previousEnd));
+  }
 }
 
-function winGame(state, winner) {
+function winGame(state, winner, now = undefined) {
   state.games[winner] += 1;
   state.points = { A: 0, B: 0 };
   state.tieBreakPoints = { A: 0, B: 0 };
   state.deuceCount = 0;
   state.server = otherSide(state.server);
-  if (hasSetWon(state.games)) registerSet(state, state.server);
+  if (hasSetWon(state.games)) registerSet(state, state.server, null, now);
 }
 
-function winTieBreak(state, winner) {
+function winTieBreak(state, winner, now = undefined) {
   const finalTieBreakScore = { A: state.tieBreakPoints.A, B: state.tieBreakPoints.B };
+  if (isSuperTieBreak(state)) {
+    registerSet(state, otherSide(state.server), finalTieBreakScore, now, true);
+    return;
+  }
   state.games[winner] = 7;
-  registerSet(state, otherSide(state.server), finalTieBreakScore);
+  registerSet(state, otherSide(state.server), finalTieBreakScore, now);
 }
 
 function returnToDeuce(state) {
@@ -157,18 +236,39 @@ function returnToDeuce(state) {
   state.deuceCount += 1;
 }
 
-export function scorePoint(state, side) {
+export function scorePoint(state, side, now = undefined) {
   if (!SIDES.includes(side)) throw new TypeError("El equipo debe ser A o B.");
+  if (now !== undefined && (!Number.isSafeInteger(now) || now < 0)) throw new TypeError("La hora del punto no es válida.");
   if (state.matchWinner !== null) return copyMatch(state);
 
   const next = copyMatch(state);
   const opponent = otherSide(side);
 
+  if (isServeDraw(next)) {
+    next.server = side;
+    next.firstServer = side;
+    if (now !== undefined && next.startedAt === undefined) {
+      next.startedAt = now;
+      if (next.sets.length > 0) next.setEndedAt = Array(next.sets.length).fill(now);
+    }
+    return next;
+  }
+
+  if (now !== undefined && next.startedAt === undefined) {
+    next.startedAt = now;
+    if (next.sets.length > 0) next.setEndedAt = Array(next.sets.length).fill(now);
+  }
+  if (typeof next.log === "string" && next.logComplete !== false) {
+    if (next.log.length < 2000) next.log += side;
+    else next.logComplete = false;
+  }
+
   if (isTieBreak(next)) {
     next.tieBreakPoints[side] += 1;
     const scored = next.tieBreakPoints[side];
     const conceded = next.tieBreakPoints[opponent];
-    if (scored >= 7 && scored - conceded >= 2) winTieBreak(next, side);
+    const target = isSuperTieBreak(next) ? 10 : 7;
+    if (scored >= target && scored - conceded >= 2) winTieBreak(next, side, now);
     return next;
   }
 
@@ -176,12 +276,12 @@ export function scorePoint(state, side) {
   const other = next.points[opponent];
 
   if (isGoldenPointActive(next)) {
-    winGame(next, side);
+    winGame(next, side, now);
     return next;
   }
 
   if (own === 4 && other === 3) {
-    winGame(next, side);
+    winGame(next, side, now);
     return next;
   }
 
@@ -196,7 +296,7 @@ export function scorePoint(state, side) {
   }
 
   if (own === 3 && other < 3) {
-    winGame(next, side);
+    winGame(next, side, now);
     return next;
   }
 
@@ -207,15 +307,20 @@ export function scorePoint(state, side) {
 
 export function applySettings(state, settings) {
   const next = copyMatch(state);
+  const previousFirstServer = next.settings.firstServer;
   next.settings = normalizeSettings(settings);
   const setsNeeded = (next.settings.bestOf + 1) / 2;
   if (next.setsWon.A >= setsNeeded) next.matchWinner = "A";
   else if (next.setsWon.B >= setsNeeded) next.matchWinner = "B";
   else next.matchWinner = null;
-  if (next.sets.length === 0 && next.games.A === 0 && next.games.B === 0 &&
+  if (next.matchWinner === null && previousFirstServer !== next.settings.firstServer &&
+      next.sets.length === 0 && next.setsWon.A === 0 && next.setsWon.B === 0 &&
+      next.games.A === 0 && next.games.B === 0 &&
       next.points.A === 0 && next.points.B === 0 &&
-      next.tieBreakPoints.A === 0 && next.tieBreakPoints.B === 0) {
-    next.server = next.settings.firstServer;
+      next.tieBreakPoints.A === 0 && next.tieBreakPoints.B === 0 && next.deuceCount === 0) {
+    next.server = next.settings.firstServer === "rally" ? null : next.settings.firstServer;
+    if (next.settings.firstServer === "rally") delete next.firstServer;
+    else next.firstServer = next.settings.firstServer;
   }
   return next;
 }
@@ -229,17 +334,31 @@ export function pointLabel(value) {
 }
 
 export function shortPointScore(state) {
+  if (isSuperTieBreak(state)) return "STB " + state.tieBreakPoints.A + "-" + state.tieBreakPoints.B;
   if (isTieBreak(state)) return "TB " + state.tieBreakPoints.A + "-" + state.tieBreakPoints.B;
   if (isGoldenPointActive(state)) return "40-40 ORO";
   return pointLabel(state.points.A) + "-" + pointLabel(state.points.B);
 }
 
 export function shortMatchScore(state) {
+  if (isServeDraw(state)) return "SORTEO SAQUE";
+  if (isSuperTieBreak(state)) {
+    return shortPointScore(state) + " · " + state.setsWon.A + "-" + state.setsWon.B;
+  }
   return shortPointScore(state) + " · " + state.games.A + "-" + state.games.B;
 }
 
 function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasOnlyKeys(value, allowed, required = []) {
+  if (!isPlainObject(value)) return false;
+  const keys = Object.keys(value);
+  return keys.every((key) => allowed.includes(key)) &&
+    required.every((key) => Object.prototype.hasOwnProperty.call(value, key));
 }
 
 function isNonNegativeInteger(value, max) {
@@ -247,14 +366,21 @@ function isNonNegativeInteger(value, max) {
 }
 
 function validTieBreakScore(score) {
-  if (!isPlainObject(score) || !SIDES.every((side) => Number.isSafeInteger(score[side]) && score[side] >= 0)) return false;
+  if (!hasOnlyKeys(score, SIDES, SIDES) || !SIDES.every((side) => isNonNegativeInteger(score[side], 10000))) return false;
   const high = Math.max(score.A, score.B);
   const low = Math.min(score.A, score.B);
   return high >= 7 && high - low >= 2;
 }
 
 function validSetScore(set) {
-  if (!isPlainObject(set) || !isNonNegativeInteger(set.A, 7) || !isNonNegativeInteger(set.B, 7)) return false;
+  if (!hasOnlyKeys(set, ["A", "B", "tb", "stb"], ["A", "B"]) ||
+      !Number.isInteger(set.A) || !Number.isInteger(set.B) || set.A < 0 || set.B < 0) return false;
+  if (set.stb !== undefined) {
+    if (set.stb !== true || set.tb !== undefined || !isNonNegativeInteger(set.A, 10000) || !isNonNegativeInteger(set.B, 10000)) return false;
+    const high = Math.max(set.A, set.B);
+    return high >= 10 && high - Math.min(set.A, set.B) >= 2;
+  }
+  if (!isNonNegativeInteger(set.A, 7) || !isNonNegativeInteger(set.B, 7)) return false;
   const high = Math.max(set.A, set.B);
   const low = Math.min(set.A, set.B);
   const validGames = (high === 6 && low <= 4) || (high === 7 && (low === 5 || low === 6));
@@ -264,34 +390,57 @@ function validSetScore(set) {
 }
 
 function validPlayerNames(players) {
-  return isPlainObject(players) && SIDES.every((side) => Array.isArray(players[side]) && players[side].length === 2 &&
+  return hasOnlyKeys(players, SIDES, SIDES) && SIDES.every((side) => Array.isArray(players[side]) && players[side].length === 2 &&
     players[side].every((name) => typeof name === "string" && name.length <= 20 &&
       name === sanitizePlayerName(name)));
 }
 
 function validSettings(settings) {
-  return isPlainObject(settings) &&
+  return hasOnlyKeys(settings, ["deuceRule", "goldenAfterDeuce", "bestOf", "finalSet", "firstServer", "names", "players"],
+    ["deuceRule", "goldenAfterDeuce", "bestOf", "firstServer", "names", "players"]) &&
     ["golden", "advantage", "goldenAfter"].includes(settings.deuceRule) &&
     isNonNegativeInteger(settings.goldenAfterDeuce, 9) && settings.goldenAfterDeuce >= 2 &&
     (settings.bestOf === 1 || settings.bestOf === 3) &&
-    (settings.firstServer === "A" || settings.firstServer === "B") &&
-    isPlainObject(settings.names) &&
+    (settings.finalSet === undefined || ["set", "super10"].includes(settings.finalSet)) &&
+    (settings.firstServer === "A" || settings.firstServer === "B" || settings.firstServer === "rally") &&
+    hasOnlyKeys(settings.names, SIDES, SIDES) &&
     SIDES.every((side) => typeof settings.names[side] === "string" && settings.names[side].length > 0 &&
       settings.names[side].length <= 20 && settings.names[side] === sanitizeTeamName(settings.names[side], side === "A" ? "Nosotros" : "Rivales")) &&
     validPlayerNames(settings.players);
 }
 
 function validStateBody(state) {
+  if (!hasOnlyKeys(state, ["version", "settings", "sets", "setsWon", "games", "points", "tieBreakPoints", "deuceCount", "server", "matchWinner",
+    "serverOrder", "firstServer", "startedAt", "setEndedAt", "log", "logComplete", "timeWarnings"],
+  ["version", "settings", "sets", "setsWon", "games", "points", "tieBreakPoints", "deuceCount", "server", "matchWinner"])) return false;
   if (!isPlainObject(state.settings) || !validSettings(state.settings)) return false;
-  if (!Array.isArray(state.sets) || state.sets.length > 3 || !state.sets.every(validSetScore)) return false;
-  if (!isPlainObject(state.setsWon) || !isPlainObject(state.games) ||
-      !isPlainObject(state.points) || !isPlainObject(state.tieBreakPoints)) return false;
+  if (!Array.isArray(state.sets) || state.sets.length > state.settings.bestOf || !state.sets.every(validSetScore)) return false;
+  if (!hasOnlyKeys(state.setsWon, SIDES, SIDES) || !hasOnlyKeys(state.games, SIDES, SIDES) ||
+      !hasOnlyKeys(state.points, SIDES, SIDES) || !hasOnlyKeys(state.tieBreakPoints, SIDES, SIDES)) return false;
   if (!SIDES.every((side) => isNonNegativeInteger(state.setsWon[side], 3))) return false;
   if (!SIDES.every((side) => isNonNegativeInteger(state.games[side], 6))) return false;
   if (!SIDES.every((side) => isNonNegativeInteger(state.points[side], 4))) return false;
-  if (!SIDES.every((side) => Number.isSafeInteger(state.tieBreakPoints[side]) && state.tieBreakPoints[side] >= 0)) return false;
+  if (!SIDES.every((side) => isNonNegativeInteger(state.tieBreakPoints[side], 10000))) return false;
   if (!isNonNegativeInteger(state.deuceCount, 50)) return false;
-  if (state.server !== "A" && state.server !== "B") return false;
+  if (state.serverOrder !== undefined && (!hasOnlyKeys(state.serverOrder, SIDES, SIDES) ||
+      !SIDES.every((side) => state.serverOrder[side] === 0 || state.serverOrder[side] === 1))) return false;
+  if (state.firstServer !== undefined && state.firstServer !== "A" && state.firstServer !== "B") return false;
+  if (state.startedAt !== undefined && !isNonNegativeInteger(state.startedAt, Number.MAX_SAFE_INTEGER)) return false;
+  if (state.setEndedAt !== undefined && (!Array.isArray(state.setEndedAt) || state.setEndedAt.length > 3 ||
+      !Array.isArray(state.sets) || state.setEndedAt.length > state.sets.length || state.startedAt === undefined ||
+      !state.setEndedAt.every((time, index) => isNonNegativeInteger(time, Number.MAX_SAFE_INTEGER) &&
+        time >= state.startedAt && (index === 0 || time >= state.setEndedAt[index - 1])))) return false;
+  if (state.log !== undefined && (typeof state.log !== "string" || state.log.length > 2000 || !/^[AB]{0,2000}$/.test(state.log))) return false;
+  if (state.logComplete !== undefined && (typeof state.logComplete !== "boolean" || state.log === undefined ||
+      (state.logComplete === false && state.log.length !== 2000))) return false;
+  if (state.timeWarnings !== undefined && (!hasOnlyKeys(state.timeWarnings, ["tenMinutes", "expired"], ["tenMinutes", "expired"]) ||
+      typeof state.timeWarnings.tenMinutes !== "boolean" || typeof state.timeWarnings.expired !== "boolean")) return false;
+  if (state.server === null) {
+    if (state.settings.firstServer !== "rally" || state.sets.length !== 0 || state.setsWon.A !== 0 ||
+        state.setsWon.B !== 0 || state.games.A !== 0 || state.games.B !== 0 || state.points.A !== 0 ||
+        state.points.B !== 0 || state.tieBreakPoints.A !== 0 || state.tieBreakPoints.B !== 0 ||
+        state.deuceCount !== 0 || state.matchWinner !== null) return false;
+  } else if (state.server !== "A" && state.server !== "B") return false;
   if (state.matchWinner !== null && state.matchWinner !== "A" && state.matchWinner !== "B") return false;
 
   const counted = {
@@ -300,14 +449,20 @@ function validStateBody(state) {
   };
   if (counted.A !== state.setsWon.A || counted.B !== state.setsWon.B) return false;
 
+  const superTieBreak = state.settings.bestOf === 3 && state.settings.finalSet === "super10" &&
+    state.setsWon.A === 1 && state.setsWon.B === 1 && state.matchWinner === null;
   const tieBreak = state.games.A === 6 && state.games.B === 6;
+  if (state.sets.some((set, index) => set.stb && (index !== 2 || state.settings.bestOf !== 3 ||
+      state.settings.finalSet !== "super10" || state.setsWon.A + state.setsWon.B !== 3))) return false;
   if (!tieBreak && ((state.games.A === 6 && state.games.B <= 4) ||
       (state.games.B === 6 && state.games.A <= 4))) return false;
-  if (tieBreak) {
+  if (tieBreak || superTieBreak) {
+    if (superTieBreak && (state.games.A !== 0 || state.games.B !== 0)) return false;
     if (state.points.A !== 0 || state.points.B !== 0 || state.deuceCount !== 0) return false;
     const total = state.tieBreakPoints.A + state.tieBreakPoints.B;
     const lead = Math.abs(state.tieBreakPoints.A - state.tieBreakPoints.B);
-    if (total > 0 && Math.max(state.tieBreakPoints.A, state.tieBreakPoints.B) >= 7 && lead >= 2) return false;
+    const target = superTieBreak ? 10 : 7;
+    if (total > 0 && Math.max(state.tieBreakPoints.A, state.tieBreakPoints.B) >= target && lead >= 2) return false;
   } else if (state.tieBreakPoints.A !== 0 || state.tieBreakPoints.B !== 0) {
     return false;
   }
@@ -329,27 +484,46 @@ function validStateBody(state) {
 }
 
 function validV1Settings(settings) {
-  return isPlainObject(settings) && typeof settings.goldenPoint === "boolean" &&
+  return hasOnlyKeys(settings, ["goldenPoint", "bestOf", "firstServer", "names"], ["goldenPoint", "bestOf", "firstServer", "names"]) &&
+    typeof settings.goldenPoint === "boolean" &&
     (settings.bestOf === 1 || settings.bestOf === 3) &&
     (settings.firstServer === "A" || settings.firstServer === "B") &&
-    isPlainObject(settings.names) && SIDES.every((side) => typeof settings.names[side] === "string" &&
+    hasOnlyKeys(settings.names, SIDES, SIDES) && SIDES.every((side) => typeof settings.names[side] === "string" &&
       settings.names[side].length > 0 && settings.names[side].length <= 20 &&
       settings.names[side] === sanitizeTeamName(settings.names[side], side === "A" ? "Nosotros" : "Rivales"));
 }
 
 function validV1MatchState(state) {
-  if (!isPlainObject(state) || state.version !== 1 || !validV1Settings(state.settings)) return false;
+  if (!hasOnlyKeys(state, ["version", "settings", "sets", "setsWon", "games", "points", "tieBreakPoints", "server", "matchWinner",
+    "deuceCount", "serverOrder", "firstServer", "startedAt", "setEndedAt", "log", "logComplete", "timeWarnings"],
+      ["version", "settings", "sets", "setsWon", "games", "points", "tieBreakPoints", "server", "matchWinner"]) ||
+      state.version !== 1 || !validV1Settings(state.settings)) return false;
+  if (state.deuceCount !== undefined && !isNonNegativeInteger(state.deuceCount, 50)) return false;
+  if (state.serverOrder !== undefined && (!hasOnlyKeys(state.serverOrder, SIDES, SIDES) ||
+      !SIDES.every((side) => state.serverOrder[side] === 0 || state.serverOrder[side] === 1))) return false;
+  if (state.firstServer !== undefined && state.firstServer !== "A" && state.firstServer !== "B") return false;
+  if (state.startedAt !== undefined && !isNonNegativeInteger(state.startedAt, Number.MAX_SAFE_INTEGER)) return false;
+  if (state.setEndedAt !== undefined && (!Array.isArray(state.setEndedAt) || state.setEndedAt.length > 3 ||
+      !Array.isArray(state.sets) || state.setEndedAt.length > state.sets.length || state.startedAt === undefined ||
+      !state.setEndedAt.every((time, index) => isNonNegativeInteger(time, Number.MAX_SAFE_INTEGER) &&
+        time >= state.startedAt && (index === 0 || time >= state.setEndedAt[index - 1])))) return false;
+  if (state.log !== undefined && (typeof state.log !== "string" || state.log.length > 2000 || !/^[AB]{0,2000}$/.test(state.log))) return false;
+  if (state.logComplete !== undefined && (typeof state.logComplete !== "boolean" || state.log === undefined ||
+      (state.logComplete === false && state.log.length !== 2000))) return false;
+  if (state.timeWarnings !== undefined && (!hasOnlyKeys(state.timeWarnings, ["tenMinutes", "expired"], ["tenMinutes", "expired"]) ||
+      typeof state.timeWarnings.tenMinutes !== "boolean" || typeof state.timeWarnings.expired !== "boolean")) return false;
   if (!Array.isArray(state.sets) || state.sets.length > 3 || !state.sets.every((set) => {
-    if (!isPlainObject(set) || !isNonNegativeInteger(set.A, 7) || !isNonNegativeInteger(set.B, 7)) return false;
+    if (!hasOnlyKeys(set, SIDES, SIDES) || !isNonNegativeInteger(set.A, 7) || !isNonNegativeInteger(set.B, 7)) return false;
     const high = Math.max(set.A, set.B);
     const low = Math.min(set.A, set.B);
     return (high === 6 && low <= 4) || (high === 7 && (low === 5 || low === 6));
   })) return false;
-  if (!isPlainObject(state.setsWon) || !isPlainObject(state.games) || !isPlainObject(state.points) || !isPlainObject(state.tieBreakPoints)) return false;
+  if (!hasOnlyKeys(state.setsWon, SIDES, SIDES) || !hasOnlyKeys(state.games, SIDES, SIDES) ||
+      !hasOnlyKeys(state.points, SIDES, SIDES) || !hasOnlyKeys(state.tieBreakPoints, SIDES, SIDES)) return false;
   if (!SIDES.every((side) => isNonNegativeInteger(state.setsWon[side], 3)) ||
       !SIDES.every((side) => isNonNegativeInteger(state.games[side], 6)) ||
       !SIDES.every((side) => isNonNegativeInteger(state.points[side], 4)) ||
-      !SIDES.every((side) => Number.isSafeInteger(state.tieBreakPoints[side]) && state.tieBreakPoints[side] >= 0)) return false;
+      !SIDES.every((side) => isNonNegativeInteger(state.tieBreakPoints[side], 10000))) return false;
   if (state.server !== "A" && state.server !== "B") return false;
   if (state.matchWinner !== null && state.matchWinner !== "A" && state.matchWinner !== "B") return false;
   const countedA = state.sets.filter((set) => set.A > set.B).length;

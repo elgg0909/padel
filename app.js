@@ -3,8 +3,11 @@ import {
   copyMatch,
   createInitialState,
   currentSetNumber,
+  getServingPlayer,
   getServingTeam,
   isGoldenPointActive,
+  isServeDraw,
+  isSuperTieBreak,
   isTieBreak,
   migrateMatchState,
   normalizeSettings,
@@ -12,19 +15,37 @@ import {
   sanitizePlayerName,
   sanitizeTeamName,
   scorePoint,
+  shouldChangeEnds,
   shortMatchScore
 } from "./score.js";
 import { formatResultText } from "./export.js";
+import { cleanHistoryRecord as cleanRecord } from "./record.js";
+import { longestGap, makeKeepAliveWav, RETRY_DELAYS_MS } from "./keepalive.js";
+import { announcement, scoreText } from "./voice.js";
+import { addPlayer, deletePlayer, normalizePlayers, validatePlayerData } from "./players.js";
+import { shareResultImage } from "./ui-card.js";
+import { renderRecordSummary as renderSummary } from "./ui-summary.js";
+import { renderStats } from "./ui-stats.js";
+import { initAmericanoUI, TOURNAMENT_STORAGE_KEY } from "./ui-americano.js";
+import { initBackupUI } from "./ui-backup.js";
+import { validateTournament } from "./americano.js";
 
 const STORAGE_KEY = "padel-reloj-state-v2";
 const LEGACY_STORAGE_KEY = "padel-reloj-state-v1";
 const MATCHES_KEY = "padel-reloj-matches-v1";
+const PLAYERS_KEY = "padel-reloj-players-v1";
+const PREFERENCES_KEY = "padel-reloj-prefs-v1";
 const MAX_SAVED_MATCHES = 100;
+const DEFAULT_PREFERENCES = Object.freeze({ version: 1, voice: "all", changeEnds: true, courtMinutes: 0 });
 const elements = {
   matchTab: document.querySelector("#matchTab"),
   historyTab: document.querySelector("#historyTab"),
+  statsTab: document.querySelector("#statsTab"),
+  americanoTab: document.querySelector("#americanoTab"),
   matchView: document.querySelector("#matchView"),
   historyView: document.querySelector("#historyView"),
+  statsView: document.querySelector("#statsView"),
+  americanoView: document.querySelector("#americanoView"),
   start: document.querySelector("#startButton"),
   sessionStatus: document.querySelector("#sessionStatus"),
   systemMessage: document.querySelector("#systemMessage"),
@@ -42,10 +63,13 @@ const elements = {
   serveA: document.querySelector("#serveA"),
   serveB: document.querySelector("#serveB"),
   setLabel: document.querySelector("#setLabel"),
+  matchTime: document.querySelector("#matchTime"),
   setHistory: document.querySelector("#setHistory"),
   matchStatus: document.querySelector("#matchStatus"),
   serverStatus: document.querySelector("#serverStatus"),
+  changeServer: document.querySelector("#changeServerButton"),
   goldenNotice: document.querySelector("#goldenNotice"),
+  sideChangeNotice: document.querySelector("#sideChangeNotice"),
   pointA: document.querySelector("#pointAButton"),
   pointB: document.querySelector("#pointBButton"),
   undo: document.querySelector("#undoButton"),
@@ -53,12 +77,15 @@ const elements = {
   resultActions: document.querySelector("#resultActions"),
   finalShare: document.querySelector("#finalShareButton"),
   finalCopy: document.querySelector("#finalCopyButton"),
+  finalImage: document.querySelector("#finalImageButton"),
   finalPdf: document.querySelector("#finalPdfButton"),
   newMatch: document.querySelector("#newMatchButton"),
   rule: document.querySelector("#ruleSelect"),
   goldenAfterWrap: document.querySelector("#goldenAfterWrap"),
   goldenAfter: document.querySelector("#goldenAfterInput"),
   sets: document.querySelector("#setsSelect"),
+  finalSet: document.querySelector("#finalSetSelect"),
+  courtMinutes: document.querySelector("#courtMinutesSelect"),
   server: document.querySelector("#serverSelect"),
   nameA: document.querySelector("#nameAInput"),
   nameB: document.querySelector("#nameBInput"),
@@ -66,6 +93,12 @@ const elements = {
   playerA2: document.querySelector("#playerA2Input"),
   playerB1: document.querySelector("#playerB1Input"),
   playerB2: document.querySelector("#playerB2Input"),
+  savedPlayerOptions: document.querySelector("#savedPlayerOptions"),
+  savedPlayers: document.querySelector("#savedPlayersList"),
+  voiceMode: document.querySelector("#voiceModeSelect"),
+  voiceTest: document.querySelector("#voiceTestButton"),
+  voiceNotice: document.querySelector("#voiceNotice"),
+  announceEnds: document.querySelector("#announceEndsInput"),
   clearHistory: document.querySelector("#clearHistoryButton"),
   historyList: document.querySelector("#historyList"),
   historyDetail: document.querySelector("#historyDetail"),
@@ -76,10 +109,19 @@ const elements = {
   detailSets: document.querySelector("#detailSets"),
   detailWinner: document.querySelector("#detailWinner"),
   detailRule: document.querySelector("#detailRule"),
+  detailDuration: document.querySelector("#detailDuration"),
+  detailSummary: document.querySelector("#detailSummary"),
+  detailSummaryText: document.querySelector("#detailSummaryText"),
+  detailChart: document.querySelector("#detailChart"),
   detailShare: document.querySelector("#detailShareButton"),
   detailCopy: document.querySelector("#detailCopyButton"),
+  detailImage: document.querySelector("#detailImageButton"),
   detailPdf: document.querySelector("#detailPdfButton"),
   detailDelete: document.querySelector("#detailDeleteButton"),
+  statsList: document.querySelector("#statsList"),
+  saveBackup: document.querySelector("#saveBackupButton"),
+  backupFile: document.querySelector("#backupFileInput"),
+  backupStatus: document.querySelector("#backupStatus"),
   printSheet: document.querySelector("#printSheet"),
   printTitle: document.querySelector("#printTitle"),
   printDate: document.querySelector("#printDate"),
@@ -93,6 +135,48 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function normalizePreferences(value) {
+  if (!isObject(value) || value.version !== 1 ||
+      Object.keys(value).some((key) => !["version", "voice", "changeEnds", "courtMinutes"].includes(key)) ||
+      Object.keys(value).some((key) => key === "__proto__" || key === "constructor") ||
+      !["all", "key", "off"].includes(value.voice) || typeof value.changeEnds !== "boolean" ||
+      (value.courtMinutes !== undefined && ![0, 60, 90, 120].includes(value.courtMinutes))) {
+    return { ...DEFAULT_PREFERENCES };
+  }
+  return { version: 1, voice: value.voice, changeEnds: value.changeEnds,
+    courtMinutes: value.courtMinutes === undefined ? 0 : value.courtMinutes };
+}
+
+function readPreferences() {
+  try {
+    const raw = localStorage.getItem(PREFERENCES_KEY);
+    if (raw === null) return { ...DEFAULT_PREFERENCES };
+    if (raw.length > 4096) return { ...DEFAULT_PREFERENCES };
+    return normalizePreferences(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_PREFERENCES };
+  }
+}
+
+function persistPreferences() {
+  try {
+    localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
+  } catch {
+    showSystemMessage("No se pudieron guardar las preferencias en este dispositivo.");
+  }
+}
+
+function readSavedPlayers() {
+  try {
+    const raw = localStorage.getItem(PLAYERS_KEY);
+    if (raw === null) return { found: false, value: null };
+    if (raw.length > 65536) return { found: true, value: null };
+    return { found: true, value: validatePlayerData(JSON.parse(raw)) };
+  } catch {
+    return { found: true, value: null };
+  }
+}
+
 function cleanSavedMatch(candidate) {
   return migrateMatchState(candidate);
 }
@@ -103,8 +187,10 @@ function readSavedData() {
     try {
       const raw = localStorage.getItem(key);
       if (raw === null) continue;
+      if (raw.length > 1048576) return { found: true, sourceKey: key, value: null };
       const parsed = JSON.parse(raw);
-      if (!isObject(parsed) || ![1, 2].includes(parsed.version) || !Array.isArray(parsed.history)) {
+      if (!isObject(parsed) || Object.keys(parsed).some((item) => !["version", "state", "history", "finalRecordId"].includes(item)) ||
+          ![1, 2].includes(parsed.version) || !Array.isArray(parsed.history) || parsed.history.length > 100) {
         return { found: true, sourceKey: key, value: null };
       }
       const restoredState = cleanSavedMatch(parsed.state);
@@ -129,106 +215,17 @@ function readSavedData() {
   return { found: false, sourceKey: null, value: null };
 }
 
-function validFinalSet(set) {
-  if (!isObject(set) || !Number.isInteger(set.A) || !Number.isInteger(set.B) || set.A < 0 || set.B < 0 || set.A > 7 || set.B > 7) return false;
-  const high = Math.max(set.A, set.B);
-  const low = Math.min(set.A, set.B);
-  if (!((high === 6 && low <= 4) || (high === 7 && (low === 5 || low === 6)))) return false;
-  if (set.tb === undefined) return true;
-  if (high !== 7 || low !== 6 || !isObject(set.tb)) return false;
-  if (![set.tb.A, set.tb.B].every((value) => Number.isSafeInteger(value) && value >= 0)) return false;
-  const tbHigh = Math.max(set.tb.A, set.tb.B);
-  const tbLow = Math.min(set.tb.A, set.tb.B);
-  return tbHigh >= 7 && tbHigh - tbLow >= 2;
-}
-
-function validPartialSet(set, isLast) {
-  if (!isLast || !isObject(set) || !Number.isInteger(set.A) || !Number.isInteger(set.B) || set.A < 0 || set.B < 0 || set.A > 6 || set.B > 6) return false;
-  if (set.tb !== undefined) {
-    if (set.A !== 6 || set.B !== 6 || !isObject(set.tb) ||
-        ![set.tb.A, set.tb.B].every((value) => Number.isSafeInteger(value) && value >= 0)) return false;
-    const high = Math.max(set.tb.A, set.tb.B);
-    const low = Math.min(set.tb.A, set.tb.B);
-    return !(high >= 7 && high - low >= 2);
-  }
-  if ((set.A === 6 && set.B <= 4) || (set.B === 6 && set.A <= 4)) return false;
-  return true;
-}
-
-function cleanPair(candidate, fallback) {
-  if (!isObject(candidate) || typeof candidate.teamName !== "string" || !Array.isArray(candidate.players) || candidate.players.length !== 2) return null;
-  const teamName = sanitizeTeamName(candidate.teamName, fallback);
-  const players = candidate.players.map(sanitizePlayerName);
-  const enteredPlayers = players.filter(Boolean);
-  return {
-    teamName,
-    players,
-    name: enteredPlayers.length ? enteredPlayers.join(" / ") : teamName
-  };
-}
-
-function cleanHistoryRecord(candidate) {
-  if (!isObject(candidate) || typeof candidate.id !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(candidate.id)) return null;
-  if (typeof candidate.date !== "string" || !Number.isFinite(Date.parse(candidate.date))) return null;
-  if (!isObject(candidate.teams) || !isObject(candidate.rule) || !Array.isArray(candidate.sets) || candidate.sets.length > 3) return null;
-  const teams = {
-    A: cleanPair(candidate.teams.A, "Nosotros"),
-    B: cleanPair(candidate.teams.B, "Rivales")
-  };
-  if (!teams.A || !teams.B) return null;
-  const ruleName = candidate.rule.deuceRule;
-  const goldenAfterDeuce = candidate.rule.goldenAfterDeuce;
-  if (!["golden", "advantage", "goldenAfter"].includes(ruleName) ||
-      !Number.isInteger(goldenAfterDeuce) || goldenAfterDeuce < 2 || goldenAfterDeuce > 9) return null;
-  if (!isObject(candidate.setsWon) || ![candidate.setsWon.A, candidate.setsWon.B].every((value) => Number.isInteger(value) && value >= 0 && value <= 3)) return null;
-  if (typeof candidate.finished !== "boolean" ||
-      (candidate.winner !== null && candidate.winner !== "A" && candidate.winner !== "B")) return null;
-  if (candidate.finished !== (candidate.winner !== null)) return null;
-
-  const sets = [];
-  let completedA = 0;
-  let completedB = 0;
-  for (let index = 0; index < candidate.sets.length; index += 1) {
-    const sourceSet = candidate.sets[index];
-    const finalSet = validFinalSet(sourceSet);
-    if (!finalSet && !validPartialSet(sourceSet, index === candidate.sets.length - 1)) return null;
-    if (finalSet) {
-      if (sourceSet.A > sourceSet.B) completedA += 1;
-      else completedB += 1;
-      const result = { A: sourceSet.A, B: sourceSet.B };
-      if (sourceSet.tb !== undefined) result.tb = { A: sourceSet.tb.A, B: sourceSet.tb.B };
-      sets.push(result);
-    } else {
-      const result = { A: sourceSet.A, B: sourceSet.B };
-      if (sourceSet.tb !== undefined) result.tb = { A: sourceSet.tb.A, B: sourceSet.tb.B };
-      sets.push(result);
-    }
-  }
-  if (candidate.setsWon.A !== completedA || candidate.setsWon.B !== completedB) return null;
-  if (candidate.finished && (sets.some((set) => !validFinalSet(set)) || candidate.winner !== (completedA > completedB ? "A" : "B"))) return null;
-
-  return {
-    id: candidate.id,
-    date: new Date(candidate.date).toISOString(),
-    teams,
-    rule: { deuceRule: ruleName, goldenAfterDeuce },
-    sets,
-    setsWon: { A: candidate.setsWon.A, B: candidate.setsWon.B },
-    winner: candidate.winner,
-    finished: candidate.finished
-  };
-}
-
 function readMatchHistory() {
   try {
     const raw = localStorage.getItem(MATCHES_KEY);
     if (raw === null) return [];
+    if (raw.length > 2097152) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
       localStorage.removeItem(MATCHES_KEY);
       return [];
     }
-    return parsed.map(cleanHistoryRecord).filter(Boolean).slice(0, MAX_SAVED_MATCHES);
+    return parsed.slice(0, MAX_SAVED_MATCHES).map(cleanRecord).filter(Boolean);
   } catch {
     return [];
   }
@@ -238,14 +235,45 @@ const saved = readSavedData();
 let state = saved.value ? saved.value.state : createInitialState();
 let undoHistory = saved.value ? saved.value.history : [];
 let savedMatches = readMatchHistory();
+let preferences = readPreferences();
 let finalRecordId = saved.value ? saved.value.finalRecordId : null;
 let selectedRecordId = null;
+let sideChangePending = false;
 let audio = null;
 let audioUrl = null;
+let sessionActive = false;
+let startVoicePlayed = false;
+let playerNamesSavedForMatch = false;
+let startAttempt = 0;
+let retryTimer = null;
+let retryIndex = 0;
+let heartbeatTimer = null;
+let lastBeatAt = 0;
+let hiddenSince = null;
+let largestHiddenGap = 0;
 let mediaHandlersMissing = [];
 let lastWatchCommand = "";
 let lastWatchCommandAt = 0;
 let toastTimer = 0;
+let clockTimer = null;
+let lastClockSuffix = "";
+const storedPlayers = readSavedPlayers();
+let savedPlayers = storedPlayers.value
+  ? storedPlayers.value.players
+  : normalizePlayers(savedMatches.flatMap((record) => [
+      ...record.teams.A.players,
+      ...record.teams.B.players
+    ]));
+
+function persistSavedPlayers() {
+  try {
+    localStorage.setItem(PLAYERS_KEY, JSON.stringify({ version: 1, players: savedPlayers }));
+  } catch {
+    showSystemMessage("No se pudieron guardar los jugadores en este dispositivo.");
+  }
+}
+
+if (!storedPlayers.found || !storedPlayers.value) persistSavedPlayers();
 
 if (saved.found && !saved.value) {
   try {
@@ -286,6 +314,50 @@ function showToast(message) {
   }, 1500);
 }
 
+function courtTimeLimitMs() {
+  return preferences.courtMinutes * 60000;
+}
+
+function checkCourtTime(at = Date.now()) {
+  const limit = courtTimeLimitMs();
+  if (limit === 0 || !Number.isSafeInteger(state.startedAt)) return;
+  const remaining = limit - matchDurationMs(at);
+  const announceTenMinutes = remaining <= 600000 && !state.timeWarnings?.tenMinutes;
+  const announceExpired = remaining <= 0 && !state.timeWarnings?.expired;
+  if (!announceTenMinutes && !announceExpired) return;
+
+  state = copyMatch(state);
+  if (!state.timeWarnings) state.timeWarnings = { tenMinutes: false, expired: false };
+  if (announceTenMinutes) state.timeWarnings.tenMinutes = true;
+  if (announceExpired) state.timeWarnings.expired = true;
+  persist();
+  if (announceTenMinutes) {
+    showSystemMessage("Quedan 10 minutos de pista.");
+    showToast("Quedan 10 minutos de pista");
+    if (preferences.voice !== "off") speakText("Quedan 10 minutos de pista");
+  }
+  if (announceExpired) {
+    showSystemMessage("Se acabó el tiempo de pista.");
+    showToast("Se acabó el tiempo de pista");
+    if (preferences.voice !== "off") speakText("Se acabó el tiempo de pista");
+  }
+  updateMediaMetadata();
+}
+
+function updateClockDisplay() {
+  const hasStarted = Number.isSafeInteger(state.startedAt);
+  elements.matchTime.hidden = !hasStarted;
+  elements.matchTime.textContent = hasStarted ? "Tiempo " + formatDuration(matchDurationMs()) : "";
+  const limit = courtTimeLimitMs();
+  const remaining = limit > 0 ? limit - matchDurationMs() : Infinity;
+  const suffix = remaining > 540000 && remaining <= 600000 ? "10 MIN" : "";
+  if (suffix !== lastClockSuffix) {
+    lastClockSuffix = suffix;
+    updateMediaMetadata();
+  }
+  checkCourtTime();
+}
+
 function showSystemMessage(message) {
   elements.systemMessage.textContent = message;
   elements.systemMessage.hidden = false;
@@ -296,9 +368,159 @@ function clearSystemMessage() {
   elements.systemMessage.hidden = true;
 }
 
+function playerKey(value) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es");
+}
+
+function playerInputs() {
+  return [elements.playerA1, elements.playerA2, elements.playerB1, elements.playerB2];
+}
+
+function refreshPlayerDatalist(activeInput = null) {
+  const inputs = playerInputs();
+  const chosenElsewhere = new Set(inputs
+    .filter((input) => input !== activeInput)
+    .map((input) => sanitizePlayerName(input.value))
+    .filter(Boolean)
+    .map(playerKey));
+  while (elements.savedPlayerOptions.firstChild) elements.savedPlayerOptions.removeChild(elements.savedPlayerOptions.firstChild);
+  for (const name of savedPlayers) {
+    if (chosenElsewhere.has(playerKey(name))) continue;
+    const option = document.createElement("option");
+    option.value = name;
+    elements.savedPlayerOptions.append(option);
+  }
+}
+
+function renderSavedPlayers() {
+  while (elements.savedPlayers.firstChild) elements.savedPlayers.removeChild(elements.savedPlayers.firstChild);
+  if (savedPlayers.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "saved-player-empty";
+    empty.textContent = "Todavía no hay jugadores guardados.";
+    elements.savedPlayers.append(empty);
+    refreshPlayerDatalist();
+    return;
+  }
+  for (const name of savedPlayers) {
+    const row = document.createElement("li");
+    row.className = "saved-player-row";
+    const label = document.createElement("span");
+    label.textContent = name;
+    const remove = document.createElement("button");
+    remove.className = "button button-danger saved-player-remove";
+    remove.type = "button";
+    remove.textContent = "Borrar";
+    remove.setAttribute("aria-label", "Borrar jugador " + name);
+    remove.addEventListener("click", () => {
+      if (!window.confirm("¿Borrar a " + name + " de los jugadores guardados?")) return;
+      savedPlayers = deletePlayer(savedPlayers, name);
+      persistSavedPlayers();
+      renderSavedPlayers();
+    });
+    row.append(label, remove);
+    elements.savedPlayers.append(row);
+  }
+  refreshPlayerDatalist();
+}
+
+function rememberCurrentPlayers(force = false) {
+  if (playerNamesSavedForMatch && !force) return;
+  for (const input of playerInputs()) savedPlayers = addPlayer(savedPlayers, input.value);
+  persistSavedPlayers();
+  renderSavedPlayers();
+  playerNamesSavedForMatch = true;
+}
+
+function availableSpeechVoices() {
+  try {
+    const engine = window.speechSynthesis;
+    return engine && typeof engine.getVoices === "function" ? engine.getVoices() : [];
+  } catch {
+    return [];
+  }
+}
+
+function updateVoiceNotice() {
+  try {
+    if (!window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") {
+      elements.voiceNotice.textContent = "La voz no está disponible en este navegador.";
+      return;
+    }
+    const voices = availableSpeechVoices();
+    if (voices.length === 0) {
+      elements.voiceNotice.textContent = "Todavía no hay voces del sistema disponibles.";
+    } else if (!voices.some((voice) => typeof voice.lang === "string" && /^es(?:-|$)/i.test(voice.lang))) {
+      elements.voiceNotice.textContent = "El sistema no ofrece una voz española disponible.";
+    } else {
+      elements.voiceNotice.textContent = "";
+    }
+  } catch {
+    elements.voiceNotice.textContent = "La voz no está disponible en este navegador.";
+  }
+}
+
+function cancelSpeech() {
+  try {
+    if (window.speechSynthesis && typeof window.speechSynthesis.cancel === "function") {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // La locución es opcional; no afecta al marcador.
+  }
+}
+
+function speakText(text) {
+  if (typeof text !== "string" || !text.trim()) return false;
+  try {
+    const engine = window.speechSynthesis;
+    if (!engine || typeof engine.speak !== "function" || typeof window.SpeechSynthesisUtterance !== "function") return false;
+    const utterance = new window.SpeechSynthesisUtterance(text);
+    utterance.lang = "es-ES";
+    const voices = availableSpeechVoices();
+    const spanishVoices = voices.filter((voice) => typeof voice.lang === "string" && /^es(?:-|$)/i.test(voice.lang));
+    const voice = spanishVoices.find((candidate) => candidate.localService === true) || spanishVoices[0];
+    if (voice) utterance.voice = voice;
+    engine.speak(utterance);
+    return true;
+  } catch {
+    updateVoiceNotice();
+    return false;
+  }
+}
+
+function announceTransition(previous, next) {
+  cancelSpeech();
+  if (preferences.voice === "off") return;
+  const names = {
+    A: state.settings.players.A.filter(Boolean).join(" y ") || state.settings.names.A,
+    B: state.settings.players.B.filter(Boolean).join(" y ") || state.settings.names.B
+  };
+  speakText(announcement(previous, next, names, preferences.voice, { changeEnds: preferences.changeEnds }));
+}
+
+function announceCorrection() {
+  cancelSpeech();
+  if (preferences.voice === "off") return;
+  const names = {
+    A: state.settings.players.A.filter(Boolean).join(" y ") || state.settings.names.A,
+    B: state.settings.players.B.filter(Boolean).join(" y ") || state.settings.names.B
+  };
+  const correction = preferences.voice === "all"
+    ? "Corregido. " + scoreText(state, names)
+    : "Corregido";
+  speakText(correction);
+}
+
 function displayedTeamName(side, settings = state.settings) {
   const players = settings.players[side].filter(Boolean);
   return players.length ? players.join(" / ") : settings.names[side];
+}
+
+function servingLabel(side) {
+  const players = state.settings.players[side];
+  if (players[0] && players[1]) return players[getServingPlayer(state)] || displayedTeamName(side);
+  return state.settings.names[side];
 }
 
 function formatLocalDate(value) {
@@ -308,7 +530,35 @@ function formatLocalDate(value) {
 }
 
 function formatRecordedSet(set) {
+  if (set.stb) {
+    const finished = Math.max(set.A, set.B) >= 10 && Math.abs(set.A - set.B) >= 2;
+    return finished ? set.A + "-" + set.B + " (súper TB)" : "STB " + set.A + "-" + set.B;
+  }
   return set.A + "-" + set.B + (set.tb ? " (" + set.tb.A + "-" + set.tb.B + ")" : "");
+}
+
+function formatDuration(milliseconds) {
+  const totalSeconds = Math.floor(Math.max(0, milliseconds) / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  return minutes + ":" + String(totalSeconds % 60).padStart(2, "0");
+}
+
+function matchDurationMs(at = Date.now()) {
+  if (!Number.isSafeInteger(state.startedAt)) return 0;
+  const end = state.matchWinner !== null
+    ? (state.setEndedAt && state.setEndedAt.length ? state.setEndedAt[state.setEndedAt.length - 1] : state.startedAt)
+    : at;
+  return Math.min(86400000, Math.max(0, end - state.startedAt));
+}
+
+function setDurationMs(index, at = Date.now()) {
+  if (!Number.isSafeInteger(state.startedAt)) return 0;
+  const start = index === 0 ? state.startedAt : state.setEndedAt && state.setEndedAt[index - 1];
+  if (!Number.isSafeInteger(start)) return 0;
+  const end = state.setEndedAt && state.setEndedAt[index] !== undefined
+    ? state.setEndedAt[index]
+    : state.matchWinner === null ? at : null;
+  return Number.isSafeInteger(end) ? Math.min(86400000, Math.max(0, end - start)) : 0;
 }
 
 function ruleDescription(rule) {
@@ -322,6 +572,8 @@ function syncSettingsForm() {
   if (document.activeElement !== elements.rule) elements.rule.value = settings.deuceRule;
   if (document.activeElement !== elements.goldenAfter) elements.goldenAfter.value = String(settings.goldenAfterDeuce);
   if (document.activeElement !== elements.sets) elements.sets.value = String(settings.bestOf);
+  if (document.activeElement !== elements.finalSet) elements.finalSet.value = settings.finalSet;
+  if (document.activeElement !== elements.courtMinutes) elements.courtMinutes.value = String(preferences.courtMinutes);
   if (document.activeElement !== elements.server) elements.server.value = settings.firstServer;
   if (document.activeElement !== elements.nameA) elements.nameA.value = settings.names.A;
   if (document.activeElement !== elements.nameB) elements.nameB.value = settings.names.B;
@@ -329,9 +581,12 @@ function syncSettingsForm() {
   if (document.activeElement !== elements.playerA2) elements.playerA2.value = settings.players.A[1];
   if (document.activeElement !== elements.playerB1) elements.playerB1.value = settings.players.B[0];
   if (document.activeElement !== elements.playerB2) elements.playerB2.value = settings.players.B[1];
+  if (document.activeElement !== elements.voiceMode) elements.voiceMode.value = preferences.voice;
+  elements.announceEnds.checked = preferences.changeEnds;
   elements.goldenAfterWrap.hidden = settings.deuceRule !== "goldenAfter";
-  elements.server.options[0].textContent = displayedTeamName("A", settings);
-  elements.server.options[1].textContent = displayedTeamName("B", settings);
+  elements.server.querySelector('option[value="A"]').textContent = displayedTeamName("A", settings);
+  elements.server.querySelector('option[value="B"]').textContent = displayedTeamName("B", settings);
+  refreshPlayerDatalist(playerInputs().includes(document.activeElement) ? document.activeElement : null);
 }
 
 function drawSetHistory() {
@@ -339,7 +594,10 @@ function drawSetHistory() {
   state.sets.forEach((set, index) => {
     const chip = document.createElement("span");
     chip.className = "set-chip";
-    chip.textContent = "Set " + (index + 1) + ": " + formatRecordedSet(set);
+    const duration = state.setEndedAt && state.setEndedAt[index] !== undefined
+      ? " · " + formatDuration(setDurationMs(index))
+      : "";
+    chip.textContent = "Set " + (index + 1) + ": " + formatRecordedSet(set) + duration;
     elements.setHistory.append(chip);
   });
 }
@@ -355,12 +613,18 @@ function updateMediaMetadata() {
     : shortMatchScore(state);
   const artist = state.matchWinner
     ? "Ganador " + names[state.matchWinner] + " · Pádel Reloj"
-    : "Set " + currentSetNumber(state) + " · Sets " + state.setsWon.A + "-" +
-      state.setsWon.B + " · Saca " + names[servingSide];
+    : isServeDraw(state)
+      ? "⏭ " + names.A + " · ⏮ " + names.B
+      : "Set " + currentSetNumber(state) + " · Sets " + state.setsWon.A + "-" +
+      state.setsWon.B + " · Saca " + (servingSide ? servingLabel(servingSide) : "");
+  const limitMs = preferences.courtMinutes * 60000;
+  const elapsedMs = matchDurationMs();
+  const remainingMs = limitMs > 0 ? limitMs - elapsedMs : Infinity;
+  const timeSuffix = remainingMs > 540000 && remainingMs <= 600000 ? " · 10 MIN" : "";
 
   try {
     mediaSession.metadata = new window.MediaMetadata({
-      title,
+      title: title + (sideChangePending && preferences.changeEnds ? " · CAMBIO" : "") + timeSuffix,
       artist,
       album: "Pádel Reloj",
       artwork: [{
@@ -376,7 +640,8 @@ function updateMediaMetadata() {
 
 function matchHasStarted() {
   return state.sets.length > 0 || state.games.A > 0 || state.games.B > 0 ||
-    state.points.A > 0 || state.points.B > 0 || state.tieBreakPoints.A > 0 || state.tieBreakPoints.B > 0;
+    state.points.A > 0 || state.points.B > 0 || state.tieBreakPoints.A > 0 || state.tieBreakPoints.B > 0 ||
+    (state.settings.firstServer === "rally" && state.server !== null);
 }
 
 function render() {
@@ -393,15 +658,19 @@ function render() {
   if (isTieBreak(state)) {
     elements.pointsA.textContent = String(state.tieBreakPoints.A);
     elements.pointsB.textContent = String(state.tieBreakPoints.B);
-    elements.setLabel.textContent = "Tie-break";
+    elements.setLabel.textContent = isSuperTieBreak(state) ? "Súper tie-break" : "Tie-break";
   } else {
     elements.pointsA.textContent = pointLabel(state.points.A);
     elements.pointsB.textContent = pointLabel(state.points.B);
     elements.setLabel.textContent = state.matchWinner ? "Final" : "Set " + currentSetNumber(state);
   }
 
-  if (isTieBreak(state)) {
-    elements.goldenNotice.textContent = "TIE-BREAK";
+  if (isServeDraw(state)) {
+    elements.goldenNotice.textContent = "SORTEO DEL SAQUE";
+    elements.goldenNotice.className = "golden-notice is-golden";
+    elements.goldenNotice.hidden = false;
+  } else if (isTieBreak(state)) {
+    elements.goldenNotice.textContent = isSuperTieBreak(state) ? "SÚPER TIE-BREAK" : "TIE-BREAK";
     elements.goldenNotice.className = "golden-notice is-tiebreak";
     elements.goldenNotice.hidden = false;
   } else if (isGoldenPointActive(state)) {
@@ -416,36 +685,46 @@ function render() {
     elements.goldenNotice.textContent = "";
     elements.goldenNotice.hidden = true;
   }
+  elements.sideChangeNotice.hidden = !sideChangePending || !preferences.changeEnds;
 
   const servingSide = getServingTeam(state);
   elements.serveA.hidden = servingSide !== "A" || state.matchWinner !== null;
   elements.serveB.hidden = servingSide !== "B" || state.matchWinner !== null;
-  elements.serverStatus.textContent = state.matchWinner ? "Partido terminado" : "Saca: " + names[servingSide];
+  elements.serverStatus.textContent = state.matchWinner
+    ? "Partido terminado"
+    : isServeDraw(state) ? "Saque por decidir" : "Saca: " + servingLabel(servingSide);
+  const twoServerNames = servingSide !== null && state.settings.players[servingSide].every(Boolean);
+  elements.changeServer.hidden = state.matchWinner !== null || isServeDraw(state) || !twoServerNames;
 
   if (state.matchWinner) {
     elements.matchStatus.textContent = "Ganador: " + names[state.matchWinner];
+  } else if (isServeDraw(state)) {
+    elements.matchStatus.textContent = "Jugad el peloteo y marca quién lo gana: esa pareja saca";
   } else if (isTieBreak(state)) {
-    elements.matchStatus.textContent = "Tie-break a 7, con diferencia de 2";
+    elements.matchStatus.textContent = isSuperTieBreak(state)
+      ? "Súper tie-break a 10, con diferencia de 2 · Sets " + state.setsWon.A + "-" + state.setsWon.B
+      : "Tie-break a 7, con diferencia de 2";
   } else {
     elements.matchStatus.textContent = "Mejor de " + state.settings.bestOf + " set" +
       (state.settings.bestOf === 1 ? "" : "s") + " · Sets " + state.setsWon.A + "-" + state.setsWon.B;
   }
 
-  elements.pointA.textContent = "＋ " + names.A;
-  elements.pointB.textContent = "＋ " + names.B;
+  elements.pointA.textContent = isServeDraw(state) ? "Saca " + names.A : "\uFF0B " + names.A;
+  elements.pointB.textContent = isServeDraw(state) ? "Saca " + names.B : "\uFF0B " + names.B;
   elements.pointA.disabled = state.matchWinner !== null;
   elements.pointB.disabled = state.matchWinner !== null;
   elements.undo.disabled = undoHistory.length === 0;
-  elements.saveMatch.hidden = state.matchWinner !== null;
+  elements.saveMatch.hidden = state.matchWinner !== null || isServeDraw(state);
   elements.resultActions.hidden = state.matchWinner === null;
 
   const locked = matchHasStarted();
-  [elements.rule, elements.goldenAfter, elements.sets, elements.server, elements.nameA, elements.nameB,
+  [elements.rule, elements.goldenAfter, elements.sets, elements.finalSet, elements.server, elements.nameA, elements.nameB,
     elements.playerA1, elements.playerA2, elements.playerB1, elements.playerB2].forEach((control) => {
     control.disabled = locked;
   });
   syncSettingsForm();
   drawSetHistory();
+  updateClockDisplay();
   updateMediaMetadata();
   persist();
 }
@@ -456,6 +735,7 @@ function currentFormSettings() {
     deuceRule: elements.rule.value,
     goldenAfterDeuce: Number.isInteger(after) && after >= 2 && after <= 9 ? after : state.settings.goldenAfterDeuce,
     bestOf: Number(elements.sets.value),
+    finalSet: elements.finalSet.value,
     firstServer: elements.server.value,
     names: {
       A: sanitizeTeamName(elements.nameA.value, "Nosotros"),
@@ -495,16 +775,19 @@ function makeCurrentRecord() {
   const sets = state.sets.map((set) => {
     const copy = { A: set.A, B: set.B };
     if (set.tb) copy.tb = { A: set.tb.A, B: set.tb.B };
+    if (set.stb) copy.stb = true;
     return copy;
   });
   const hasCurrentSet = state.matchWinner === null &&
     (state.games.A > 0 || state.games.B > 0 || isTieBreak(state) || state.tieBreakPoints.A > 0 || state.tieBreakPoints.B > 0);
   if (hasCurrentSet) {
-    const currentSet = { A: state.games.A, B: state.games.B };
-    if (isTieBreak(state)) currentSet.tb = { A: state.tieBreakPoints.A, B: state.tieBreakPoints.B };
+    const currentSet = isSuperTieBreak(state)
+      ? { A: state.tieBreakPoints.A, B: state.tieBreakPoints.B, stb: true }
+      : { A: state.games.A, B: state.games.B };
+    if (isTieBreak(state) && !isSuperTieBreak(state)) currentSet.tb = { A: state.tieBreakPoints.A, B: state.tieBreakPoints.B };
     sets.push(currentSet);
   }
-  return cleanHistoryRecord({
+  const record = {
     id: makeRecordId(),
     date: new Date().toISOString(),
     teams,
@@ -512,8 +795,18 @@ function makeCurrentRecord() {
     sets,
     setsWon: { A: state.setsWon.A, B: state.setsWon.B },
     winner: state.matchWinner,
-    finished: state.matchWinner !== null
-  });
+    finished: state.matchWinner !== null,
+    bestOf: state.settings.bestOf,
+    finalSet: state.settings.finalSet
+  };
+  if (state.firstServer === "A" || state.firstServer === "B") record.firstServer = state.firstServer;
+  if (state.logComplete === true && typeof state.log === "string") record.log = state.log;
+  if (Number.isSafeInteger(state.startedAt)) {
+    const at = Date.now();
+    record.durationMs = matchDurationMs(at);
+    record.setDurationsMs = sets.map((set, index) => setDurationMs(index, at));
+  }
+  return cleanRecord(record);
 }
 
 function saveCurrentMatch(automatic = false) {
@@ -544,13 +837,23 @@ function setTeamNamesText(record) {
   return record.teams.A.name + "  vs  " + record.teams.B.name;
 }
 
+function showView(name) {
+  const views = {
+    match: [elements.matchView, elements.matchTab],
+    history: [elements.historyView, elements.historyTab],
+    stats: [elements.statsView, elements.statsTab],
+    americano: [elements.americanoView, elements.americanoTab]
+  };
+  for (const [viewName, [view, tab]] of Object.entries(views)) {
+    const selected = viewName === name;
+    view.hidden = !selected;
+    tab.classList.toggle("is-selected", selected);
+    tab.setAttribute("aria-pressed", String(selected));
+  }
+}
+
 function openMatchView() {
-  elements.matchView.hidden = false;
-  elements.historyView.hidden = true;
-  elements.matchTab.classList.add("is-selected");
-  elements.historyTab.classList.remove("is-selected");
-  elements.matchTab.setAttribute("aria-pressed", "true");
-  elements.historyTab.setAttribute("aria-pressed", "false");
+  showView("match");
 }
 
 function showHistoryList() {
@@ -560,18 +863,24 @@ function showHistoryList() {
 }
 
 function openHistoryView() {
-  elements.matchView.hidden = true;
-  elements.historyView.hidden = false;
-  elements.matchTab.classList.remove("is-selected");
-  elements.historyTab.classList.add("is-selected");
-  elements.matchTab.setAttribute("aria-pressed", "false");
-  elements.historyTab.setAttribute("aria-pressed", "true");
+  showView("history");
   showHistoryList();
   drawHistoryList();
 }
 
+function openStatsView() {
+  showView("stats");
+  renderStats(elements.statsList, savedMatches);
+}
+
+function openAmericanoView() {
+  showView("americano");
+  if (americanoUI) americanoUI.render();
+}
+
 function drawHistoryList() {
   while (elements.historyList.firstChild) elements.historyList.removeChild(elements.historyList.firstChild);
+  renderStats(elements.statsList, savedMatches);
   elements.clearHistory.disabled = savedMatches.length === 0;
   if (savedMatches.length === 0) {
     const empty = document.createElement("p");
@@ -628,6 +937,22 @@ function openRecordDetail(id) {
   }
   elements.detailWinner.textContent = record.winner ? "Ganador: " + record.teams[record.winner].name : "Partido sin terminar";
   elements.detailRule.textContent = "Regla: " + ruleDescription(record.rule);
+  const durations = [];
+  if (Number.isInteger(record.durationMs)) durations.push("Total: " + formatDuration(record.durationMs));
+  if (Array.isArray(record.setDurationsMs)) {
+    record.setDurationsMs.forEach((duration, index) => durations.push(`Set ${index + 1}: ${formatDuration(duration)}`));
+  }
+  elements.detailDuration.hidden = durations.length === 0;
+  elements.detailDuration.textContent = durations.length ? "Duración · " + durations.join(" · ") : "";
+  renderRecordSummary(record);
+}
+
+function renderRecordSummary(record) {
+  renderSummary(record, {
+    container: elements.detailSummary,
+    text: elements.detailSummaryText,
+    chart: elements.detailChart
+  });
 }
 
 function deleteOneRecord(id) {
@@ -647,6 +972,44 @@ function currentSelectedRecord() {
 
 function finalRecord() {
   return savedMatches.find((record) => record.id === finalRecordId) || null;
+}
+
+function applyImportedData(update) {
+  const nextPreferences = update.replacePreferences ? normalizePreferences(update.preferences) : preferences;
+  const nextPlayers = normalizePlayers(update.players);
+  const writes = [
+    [MATCHES_KEY, JSON.stringify(update.matches.slice(0, MAX_SAVED_MATCHES))],
+    [PLAYERS_KEY, JSON.stringify({ version: 1, players: nextPlayers })]
+  ];
+  if (update.replacePreferences) writes.push([PREFERENCES_KEY, JSON.stringify(nextPreferences)]);
+  if (update.replaceTournament) {
+    writes.push([TOURNAMENT_STORAGE_KEY, update.tournament ? JSON.stringify(update.tournament) : null]);
+  }
+  const previous = writes.map(([key]) => [key, localStorage.getItem(key)]);
+  try {
+    for (const [key, value] of writes) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+  } catch {
+    for (const [key, value] of previous) {
+      try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      } catch {
+        // El almacenamiento puede quedar bloqueado por el navegador.
+      }
+    }
+    throw new Error("No se pudo guardar la copia.");
+  }
+  savedMatches = update.matches.slice(0, MAX_SAVED_MATCHES);
+  savedPlayers = nextPlayers;
+  if (update.replacePreferences) preferences = nextPreferences;
+  if (update.replaceTournament) americanoUI.setTournament(update.tournament || null, false);
+  renderSavedPlayers();
+  if (americanoUI) americanoUI.refreshPlayers();
+  render();
+  drawHistoryList();
 }
 
 async function copyText(text) {
@@ -717,51 +1080,24 @@ function printRecord(record) {
   elements.printSheet.hidden = true;
 }
 
-function makeNoiseWav() {
-  const sampleRate = 12000;
-  const durationSeconds = 10;
-  const sampleCount = sampleRate * durationSeconds;
-  const dataSize = sampleCount * 2;
-  const buffer = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(buffer);
-
-  function writeText(offset, value) {
-    for (let i = 0; i < value.length; i += 1) view.setUint8(offset + i, value.charCodeAt(i));
-  }
-
-  writeText(0, "RIFF");
-  view.setUint32(4, 36 + dataSize, true);
-  writeText(8, "WAVE");
-  writeText(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeText(36, "data");
-  view.setUint32(40, dataSize, true);
-
-  for (let sample = 0; sample < sampleCount; sample += 1) {
-    const noise = Math.round((Math.random() * 2 - 1) * 180);
-    view.setInt16(44 + sample * 2, noise === 0 ? 1 : noise, true);
-  }
-  return new Blob([buffer], { type: "audio/wav" });
+function resetAudioRetries() {
+  if (retryTimer !== null) window.clearTimeout(retryTimer);
+  retryTimer = null;
+  retryIndex = 0;
 }
 
-function resumeAudio() {
-  if (!audio) return;
-  try {
-    const playback = audio.play();
-    if (playback && typeof playback.catch === "function") {
-      playback.catch(() => {
-        elements.sessionStatus.textContent = "Chrome pausó el audio. Toca el botón para reanudarlo.";
-      });
-    }
-  } catch {
-    elements.sessionStatus.textContent = "No se pudo reanudar el audio. Toca el botón para intentarlo.";
-  }
+function scheduleAudioRetry() {
+  if (!sessionActive || !audio || !audio.paused || retryTimer !== null || retryIndex >= RETRY_DELAYS_MS.length) return;
+  const delay = RETRY_DELAYS_MS[retryIndex];
+  retryIndex += 1;
+  retryTimer = window.setTimeout(() => {
+    retryTimer = null;
+    resumeAudio();
+  }, delay);
+}
+
+function markAudioPlaying() {
+  resetAudioRetries();
   if (navigator.mediaSession) {
     try {
       navigator.mediaSession.playbackState = "playing";
@@ -769,9 +1105,76 @@ function resumeAudio() {
       // El navegador puede exponer Media Session con capacidades parciales.
     }
   }
+  elements.sessionStatus.textContent = "Sesión activa. En el reloj, abre Música.";
+}
+
+function startHeartbeat() {
+  if (heartbeatTimer !== null) return;
+  lastBeatAt = Date.now();
+  if (document.hidden) {
+    hiddenSince = lastBeatAt;
+    largestHiddenGap = 0;
+  }
+  heartbeatTimer = window.setInterval(() => {
+    const now = Date.now();
+    if (hiddenSince !== null) largestHiddenGap = Math.max(largestHiddenGap, longestGap(lastBeatAt, now));
+    lastBeatAt = now;
+  }, 5000);
+}
+
+function resumeAudio() {
+  if (!audio || !sessionActive) return;
+  try {
+    const playback = audio.play();
+    if (playback && typeof playback.catch === "function") {
+      playback.catch(() => scheduleAudioRetry());
+    } else if (audio.paused) {
+      scheduleAudioRetry();
+    }
+  } catch {
+    scheduleAudioRetry();
+  }
+}
+
+function resumeIfPaused() {
+  if (!sessionActive || !audio || !audio.paused) return;
+  resetAudioRetries();
+  resumeAudio();
+}
+
+function handleVisibilityChange() {
+  updateClockDisplay();
+  if (!sessionActive) return;
+  if (document.hidden) {
+    hiddenSince = Date.now();
+    largestHiddenGap = 0;
+    lastBeatAt = hiddenSince;
+    return;
+  }
+
+  if (hiddenSince !== null) {
+    const now = Date.now();
+    largestHiddenGap = Math.max(largestHiddenGap, longestGap(lastBeatAt, now));
+    if (longestGap(hiddenSince, now) >= 30000) {
+      if (largestHiddenGap > 90000) {
+        const minutes = Math.max(1, Math.round(largestHiddenGap / 60000));
+        showSystemMessage("El móvil durmió la app durante " + minutes + " min. Pon la batería de Chrome en «Sin restricciones» (mira la ayuda).");
+      } else {
+        elements.sessionStatus.textContent = "Sesión activa. Ha seguido funcionando con el móvil bloqueado.";
+      }
+    }
+    hiddenSince = null;
+    largestHiddenGap = 0;
+    lastBeatAt = now;
+  }
+  resumeIfPaused();
 }
 
 function handleWatchCommand(command) {
+  const wasInterrupted = sessionActive && audio !== null && audio.paused;
+  resumeAudio();
+  // Tras una llamada u otra app, reproducir solo reanuda la sesión: no borra un punto.
+  if (command === "undo" && wasInterrupted) return false;
   const now = Date.now();
   if (command === lastWatchCommand && now - lastWatchCommandAt < 400) return false;
   lastWatchCommand = command;
@@ -800,7 +1203,7 @@ function configureMediaSession() {
   handlers.forEach(([action, command]) => {
     try {
       mediaSession.setActionHandler(action, () => {
-        if (handleWatchCommand(command)) resumeAudio();
+        handleWatchCommand(command);
       });
     } catch {
       mediaHandlersMissing.push(action);
@@ -815,12 +1218,19 @@ function startMediaSession() {
     audio = document.createElement("audio");
     audio.loop = true;
     audio.preload = "auto";
-    audio.volume = 0.015;
+    // No bajes el volumen: Chrome puede clasificar la señal como silencio y congelar la página.
+    audio.volume = 1;
     audio.muted = false;
     audio.setAttribute("aria-hidden", "true");
     audio.hidden = true;
-    audio.src = URL.createObjectURL(makeNoiseWav());
+    audio.src = URL.createObjectURL(new Blob([makeKeepAliveWav()], { type: "audio/wav" }));
     audioUrl = audio.src;
+    audio.addEventListener("pause", () => {
+      if (sessionActive) scheduleAudioRetry();
+    });
+    audio.addEventListener("playing", () => {
+      if (sessionActive) markAudioPlaying();
+    });
     document.body.append(audio);
   }
 
@@ -834,40 +1244,57 @@ function startMediaSession() {
     clearSystemMessage();
   }
 
+  const attempt = ++startAttempt;
   let playback;
   try {
     playback = audio.play();
   } catch {
+    if (attempt !== startAttempt || sessionActive) return;
     elements.sessionStatus.textContent = "Chrome no inició el audio. Vuelve a tocar para reintentar.";
     showSystemMessage("Chrome bloqueó el inicio de audio. Comprueba el volumen y vuelve a tocar Empezar partido.");
     return;
   }
-  if (playback && typeof playback.then === "function") {
-    playback.then(() => {
-      if (navigator.mediaSession) navigator.mediaSession.playbackState = "playing";
-      elements.sessionStatus.textContent = "Sesión activa. En el reloj, abre Música.";
-      elements.start.textContent = "▶ Reanudar sesión del reloj";
-    }).catch(() => {
-      elements.sessionStatus.textContent = "Chrome no inició el audio. Vuelve a tocar para reintentar.";
-      showSystemMessage("Chrome bloqueó el inicio de audio. Comprueba el volumen y vuelve a tocar Empezar partido.");
-    });
-  } else {
-    if (navigator.mediaSession) navigator.mediaSession.playbackState = "playing";
-    elements.sessionStatus.textContent = "Sesión activa. En el reloj, abre Música.";
+  const started = () => {
+    if (attempt !== startAttempt) return;
+    sessionActive = true;
+    resetAudioRetries();
+    startHeartbeat();
+    markAudioPlaying();
     elements.start.textContent = "▶ Reanudar sesión del reloj";
+  };
+  const failed = () => {
+    if (attempt !== startAttempt) return;
+    if (sessionActive) {
+      scheduleAudioRetry();
+      return;
+    }
+    elements.sessionStatus.textContent = "Chrome no inició el audio. Vuelve a tocar para reintentar.";
+    showSystemMessage("Chrome bloqueó el inicio de audio. Comprueba el volumen y vuelve a tocar Empezar partido.");
+  };
+  if (playback && typeof playback.then === "function") {
+    playback.then(started).catch(failed);
+  } else {
+    started();
   }
   updateMediaMetadata();
 }
 
 function awardPoint(side, fromWatch = false) {
   if (state.matchWinner !== null) return false;
+  const choosingFirstServer = isServeDraw(state);
+  rememberCurrentPlayers();
+  const previousState = state;
   undoHistory.push(copyMatch(state));
   if (undoHistory.length > 100) undoHistory = undoHistory.slice(-100);
   const previousWinner = state.matchWinner;
-  state = scorePoint(state, side);
+  state = scorePoint(state, side, Date.now());
+  sideChangePending = preferences.changeEnds && shouldChangeEnds(previousState, state);
   if (previousWinner === null && state.matchWinner !== null) saveCurrentMatch(true);
   render();
-  showToast("Punto " + displayedTeamName(side));
+  showToast(choosingFirstServer
+    ? "Saca " + displayedTeamName(side) + ". ¡Empieza el partido!"
+    : "Punto " + displayedTeamName(side));
+  announceTransition(previousState, state);
   if (fromWatch && typeof navigator.vibrate === "function") {
     try {
       navigator.vibrate(25);
@@ -878,28 +1305,113 @@ function awardPoint(side, fromWatch = false) {
   return true;
 }
 
+function changeServingPlayerOrder() {
+  const side = getServingTeam(state);
+  if (side === null || state.matchWinner !== null || !state.settings.players[side].every(Boolean)) return;
+  state = copyMatch(state);
+  state.serverOrder[side] = 1 - state.serverOrder[side];
+  undoHistory = undoHistory.map((snapshot) => {
+    const restored = copyMatch(snapshot);
+    restored.serverOrder = { ...state.serverOrder };
+    return restored;
+  });
+  render();
+  showToast("Orden de saque cambiado");
+}
+
 function undoPoint() {
   if (undoHistory.length === 0) return false;
+  const serverOrder = state.serverOrder ? { ...state.serverOrder } : { A: 0, B: 0 };
+  const timeWarnings = state.timeWarnings ? { ...state.timeWarnings } : { tenMinutes: false, expired: false };
   state = undoHistory.pop();
+  state.serverOrder = serverOrder;
+  state.timeWarnings = timeWarnings;
+  sideChangePending = false;
   if (state.matchWinner === null) finalRecordId = null;
   render();
   showToast("Deshecho");
+  announceCorrection();
   return true;
 }
 
+const americanoUI = initAmericanoUI({
+  savedPlayers: () => savedPlayers,
+  copyText,
+  onPlayersUsed(names) {
+    savedPlayers = normalizePlayers([...savedPlayers, ...names]);
+    persistSavedPlayers();
+    renderSavedPlayers();
+    americanoUI.refreshPlayers();
+  }
+});
+
+initBackupUI({
+  elements: {
+    saveButton: elements.saveBackup,
+    fileInput: elements.backupFile,
+    status: elements.backupStatus
+  },
+  getMatches: () => savedMatches,
+  getPlayers: () => savedPlayers,
+  getPreferences: () => preferences,
+  getTournament: () => americanoUI.getTournament(),
+  applyImport: applyImportedData,
+  cleanRecord,
+  validatePlayers: validatePlayerData,
+  validateTournament
+});
+
 elements.matchTab.addEventListener("click", openMatchView);
 elements.historyTab.addEventListener("click", openHistoryView);
-elements.start.addEventListener("click", startMediaSession);
+elements.statsTab.addEventListener("click", openStatsView);
+elements.americanoTab.addEventListener("click", openAmericanoView);
+elements.start.addEventListener("click", () => {
+  rememberCurrentPlayers(true);
+  startMediaSession();
+  if (!startVoicePlayed && preferences.voice !== "off") {
+    cancelSpeech();
+    startVoicePlayed = speakText("Marcador listo");
+  }
+});
 elements.pointA.addEventListener("click", () => awardPoint("A"));
 elements.pointB.addEventListener("click", () => awardPoint("B"));
 elements.undo.addEventListener("click", undoPoint);
+elements.changeServer.addEventListener("click", changeServingPlayerOrder);
 elements.saveMatch.addEventListener("click", () => saveCurrentMatch(false));
 
-[elements.rule, elements.goldenAfter, elements.sets, elements.server].forEach((control) => {
+[elements.rule, elements.goldenAfter, elements.sets, elements.finalSet, elements.server].forEach((control) => {
   control.addEventListener("change", applyFormSettings);
 });
 [elements.nameA, elements.nameB, elements.playerA1, elements.playerA2, elements.playerB1, elements.playerB2].forEach((control) => {
-  control.addEventListener("input", applyFormSettings);
+  control.addEventListener("input", () => {
+    if (playerInputs().includes(control)) playerNamesSavedForMatch = false;
+    applyFormSettings();
+  });
+});
+playerInputs().forEach((control) => {
+  control.addEventListener("focus", () => refreshPlayerDatalist(control));
+});
+
+elements.voiceMode.addEventListener("change", () => {
+  cancelSpeech();
+  preferences = normalizePreferences({ ...preferences, voice: elements.voiceMode.value });
+  persistPreferences();
+  render();
+});
+elements.announceEnds.addEventListener("change", () => {
+  preferences = normalizePreferences({ ...preferences, changeEnds: elements.announceEnds.checked });
+  if (!preferences.changeEnds) sideChangePending = false;
+  persistPreferences();
+  render();
+});
+elements.courtMinutes.addEventListener("change", () => {
+  preferences = normalizePreferences({ ...preferences, courtMinutes: Number(elements.courtMinutes.value) });
+  persistPreferences();
+  render();
+});
+elements.voiceTest.addEventListener("click", () => {
+  cancelSpeech();
+  if (!speakText("La voz del marcador funciona")) showToast("Voz no disponible");
 });
 
 elements.newMatch.addEventListener("click", () => {
@@ -907,6 +1419,8 @@ elements.newMatch.addEventListener("click", () => {
   if (!confirmed) return;
   state = createInitialState(state.settings);
   undoHistory = [];
+  sideChangePending = false;
+  playerNamesSavedForMatch = false;
   finalRecordId = null;
   render();
   showToast("Partido nuevo");
@@ -939,6 +1453,10 @@ elements.detailPdf.addEventListener("click", () => {
   const record = currentSelectedRecord();
   if (record) printRecord(record);
 });
+elements.detailImage.addEventListener("click", () => {
+  const record = currentSelectedRecord();
+  if (record) shareResultImage(record, formatLocalDate, showSystemMessage);
+});
 elements.finalShare.addEventListener("click", () => {
   const record = finalRecord();
   if (record) shareRecord(record);
@@ -951,13 +1469,35 @@ elements.finalPdf.addEventListener("click", () => {
   const record = finalRecord();
   if (record) printRecord(record);
 });
+elements.finalImage.addEventListener("click", () => {
+  const record = finalRecord();
+  if (record) shareResultImage(record, formatLocalDate, showSystemMessage);
+});
 
-window.addEventListener("pagehide", () => {
-  if (audioUrl) URL.revokeObjectURL(audioUrl);
+document.addEventListener("visibilitychange", handleVisibilityChange);
+document.addEventListener("resume", resumeIfPaused);
+window.addEventListener("pageshow", resumeIfPaused);
+
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted && audioUrl) {
+    URL.revokeObjectURL(audioUrl);
+    audioUrl = null;
+  }
 });
 
 render();
 drawHistoryList();
+renderSavedPlayers();
+updateVoiceNotice();
+if (clockTimer === null) clockTimer = window.setInterval(updateClockDisplay, 1000);
+
+try {
+  if (window.speechSynthesis && typeof window.speechSynthesis.addEventListener === "function") {
+    window.speechSynthesis.addEventListener("voiceschanged", updateVoiceNotice);
+  }
+} catch {
+  updateVoiceNotice();
+}
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register(new URL("./sw.js", import.meta.url)).catch(() => {

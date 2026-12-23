@@ -25,6 +25,8 @@
     <nav class="view-tabs" aria-label="Secciones">
       <button id="matchTab" class="button tab-button is-selected" type="button" aria-pressed="true">Marcador</button>
       <button id="historyTab" class="button tab-button" type="button" aria-pressed="false">Historial</button>
+      <button id="statsTab" class="button tab-button" type="button" aria-pressed="false">Estadísticas</button>
+      <button id="americanoTab" class="button tab-button" type="button" aria-pressed="false">Americano</button>
     </nav>
 
     <p id="systemMessage" class="system-message" role="status" hidden></p>
@@ -50,6 +52,7 @@
         </div>
 
         <p id="goldenNotice" class="golden-notice" role="status" hidden></p>
+        <p id="sideChangeNotice" class="side-change-notice" role="status" hidden>CAMBIO DE LADO</p>
 
         <div class="score-columns" aria-hidden="true">
           <span>Pareja</span>
@@ -81,6 +84,8 @@
         <div id="setHistory" class="set-history" aria-label="Sets completados"></div>
         <p id="matchStatus" class="match-status">Listos para jugar</p>
         <p id="serverStatus" class="server-status">Saca: Nosotros</p>
+        <p id="matchTime" class="match-time" role="timer" hidden></p>
+        <button id="changeServerButton" class="button button-small button-secondary" type="button" hidden>Cambiar sacador</button>
       </section>
 
       <section class="point-controls" aria-label="Anotar puntos">
@@ -93,6 +98,7 @@
       <div id="resultActions" class="export-actions" hidden>
         <button id="finalShareButton" class="button button-secondary" type="button">Compartir</button>
         <button id="finalCopyButton" class="button button-secondary" type="button">Copiar</button>
+        <button id="finalImageButton" class="button button-secondary" type="button">Imagen</button>
         <button id="finalPdfButton" class="button button-secondary" type="button">Descargar PDF</button>
       </div>
 
@@ -122,8 +128,17 @@
           </label>
 
           <label>
+            Set decisivo
+            <select id="finalSetSelect">
+              <option value="set">Set completo</option>
+              <option value="super10">Súper tie-break a 10</option>
+            </select>
+          </label>
+
+          <label>
             Saca primero
             <select id="serverSelect">
+              <option value="rally">Sorteo con peloteo</option>
               <option value="A">Nosotros</option>
               <option value="B">Rivales</option>
             </select>
@@ -141,25 +156,61 @@
 
           <label>
             Pareja 1 · jugador 1
-            <input id="playerA1Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+            <input id="playerA1Input" type="text" list="savedPlayerOptions" maxlength="20" autocomplete="off" spellcheck="false">
           </label>
 
           <label>
             Pareja 1 · jugador 2
-            <input id="playerA2Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+            <input id="playerA2Input" type="text" list="savedPlayerOptions" maxlength="20" autocomplete="off" spellcheck="false">
           </label>
 
           <label>
             Pareja 2 · jugador 1
-            <input id="playerB1Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+            <input id="playerB1Input" type="text" list="savedPlayerOptions" maxlength="20" autocomplete="off" spellcheck="false">
           </label>
 
           <label>
             Pareja 2 · jugador 2
-            <input id="playerB2Input" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+            <input id="playerB2Input" type="text" list="savedPlayerOptions" maxlength="20" autocomplete="off" spellcheck="false">
+          </label>
+
+          <label>
+            Voz
+            <select id="voiceModeSelect">
+              <option value="all">Cada punto</option>
+              <option value="key">Momentos clave</option>
+              <option value="off">Desactivada</option>
+            </select>
+          </label>
+
+          <label>
+            Tiempo de pista
+            <select id="courtMinutesSelect">
+              <option value="0">Sin límite</option>
+              <option value="60">60 minutos</option>
+              <option value="90">90 minutos</option>
+              <option value="120">120 minutos</option>
+            </select>
+          </label>
+
+          <div class="voice-setting">
+            <span>Prueba</span>
+            <button id="voiceTestButton" class="button button-secondary" type="button">Probar voz</button>
+            <p id="voiceNotice" class="voice-note" role="status"></p>
+          </div>
+
+          <label class="setting-toggle">
+            <input id="announceEndsInput" type="checkbox" checked>
+            Avisar el cambio de lado
           </label>
         </div>
-        <p class="settings-note">La regla, el formato, el saque y los nombres se bloquean al anotar el primer punto. Se guardan en este dispositivo.</p>
+        <datalist id="savedPlayerOptions"></datalist>
+        <p class="settings-note">La regla, el formato, el set decisivo, el saque y los nombres se bloquean al anotar el primer punto real o decidir el saque del peloteo. El tiempo de pista se guarda en este dispositivo.</p>
+      </details>
+
+      <details class="saved-players-panel">
+        <summary>Jugadores guardados</summary>
+        <ul id="savedPlayersList" class="saved-player-list"></ul>
       </details>
 
       <button id="newMatchButton" class="button button-new" type="button">Nuevo partido</button>
@@ -185,10 +236,26 @@
           <li><strong>Punto de oro:</strong> el siguiente punto después de la primera igualada gana el juego.</li>
           <li><strong>Ventaja:</strong> se juega con ventaja ilimitada hasta que una pareja gane dos puntos seguidos.</li>
         </ul>
+        <p>Con <strong>Sorteo con peloteo</strong>, jugad un punto antes del partido y marcad quién lo gana con Siguiente (pareja 1) o Anterior (pareja 2); ese punto no cuenta y la pareja ganadora saca primero.</p>
+        <p>En <strong>Ajustes del partido</strong> puedes activar la voz del marcador, elegir si canta cada punto o solo los momentos clave y probarla. También puedes desactivar el aviso de cambio de lado. Los cuatro nombres de jugador se guardan al empezar el partido y se pueden reutilizar o borrar en Jugadores guardados.</p>
+        <p>Si eliges mejor de tres, puedes jugar el tercer set como súper tie-break a 10, con diferencia de 2. El tiempo de pista es opcional: avisa al quedar 10 minutos y al agotarse el límite. Con los dos nombres de una pareja, el botón <strong>Cambiar sacador</strong> alterna qué jugador saca primero en sus turnos.</p>
         <p>Al terminar se guarda el partido en el historial. En un detalle puedes compartir o copiar el resultado; <strong>Descargar PDF</strong> abre la impresión de Chrome, donde puedes elegir «Guardar como PDF».</p>
-        <p class="help-footnote">La pestaña o app de Chrome debe seguir abierta en segundo plano. Si se corta, desactiva el ahorro de batería para Chrome.</p>
+        <h3>Que funcione con el móvil bloqueado</h3>
+        <ul>
+          <li><strong>Xiaomi/HyperOS:</strong> en Ajustes &gt; Aplicaciones &gt; Chrome (y Pádel Reloj si está instalada, y Mi Fitness) &gt; Batería o Ahorro de batería, elige <strong>Sin restricciones</strong>. Activa también <strong>Inicio automático</strong> para Chrome y Mi Fitness.</li>
+          <li><strong>Android:</strong> en Ajustes &gt; Aplicaciones &gt; Chrome (y Pádel Reloj si está instalada, y Mi Fitness) &gt; Batería, selecciona <strong>Sin restricciones</strong>. Los nombres de los menús pueden variar según el móvil.</li>
+          <li>En Recientes, fija Chrome con el candado. No cierres la app deslizándola.</li>
+          <li>Antes de bloquear el móvil, deja el partido abierto y toca <strong>Empezar partido</strong>. No pongas otra música durante el partido.</li>
+        </ul>
+        <p class="help-footnote">Chrome debe seguir abierto en segundo plano. Si el reloj deja de responder, vuelve a Pádel Reloj para reanudar la sesión y revisa las restricciones de batería indicadas arriba.</p>
       </section>
 
+      <section class="help-panel extra-help" aria-labelledby="extraHelpTitle">
+        <h2 id="extraHelpTitle">Historial, estadísticas y copias</h2>
+        <p>Las pestañas Historial, Estadísticas y Americano no detienen la sesión del reloj ni cambian el partido. El historial muestra un resumen de puntos, puntos de oro, mejor racha y breaks cuando hay anotación punto a punto; también muestra la duración si está guardada. Estadísticas resume partidos, victorias, porcentaje, sets, racha, mejor compañero y rival más difícil de cada jugador.</p>
+        <p>En el detalle o al terminar un partido, <strong>Imagen</strong> crea una tarjeta PNG para compartir o descargar. En Historial, <strong>Guardar copia</strong> descarga o comparte un JSON con partidos, jugadores, preferencias y el americano guardado. <strong>Recuperar copia</strong> valida el archivo antes de mezclarlo; los partidos actuales se conservan. Guarda la copia en un sitio privado porque contiene nombres de jugadores y resultados.</p>
+        <p>En <strong>Americano</strong>, añade de 4 a 16 jugadores (puedes elegir nombres guardados), elige 16, 24 o 32 puntos y de 1 a 4 pistas. Los partidos y descansos aparecen por ronda; al introducir los puntos de una pareja se calcula la otra. La clasificación se actualiza al momento y puedes copiarla o compartirla. <strong>Terminar americano</strong> borra el torneo de este dispositivo tras confirmarlo.</p>
+      </section>
       <footer>
         <p>Sin cuenta, anuncios ni conexión necesaria después de la primera carga.</p>
       </footer>
@@ -203,6 +270,17 @@
         <button id="clearHistoryButton" class="button button-danger" type="button">Borrar todo</button>
       </div>
       <div id="historyList" class="history-list" aria-live="polite"></div>
+      <section class="backup-panel" aria-labelledby="backupTitle">
+        <h3 id="backupTitle">Copia de seguridad</h3>
+        <p>La copia contiene nombres de jugadores y resultados. Guárdala en un sitio privado.</p>
+        <div class="inline-actions">
+          <button id="saveBackupButton" class="button button-secondary" type="button">Guardar copia</button>
+          <label class="button button-secondary file-button">Recuperar copia
+            <input id="backupFileInput" type="file" accept=".json,application/json">
+          </label>
+        </div>
+        <p id="backupStatus" class="system-note" role="status" aria-live="polite"></p>
+      </section>
 
       <article id="historyDetail" class="history-detail" hidden>
         <button id="backToHistoryButton" class="button button-secondary" type="button">← Volver al historial</button>
@@ -217,13 +295,79 @@
         </div>
         <p id="detailWinner" class="match-status"></p>
         <p id="detailRule" class="server-status"></p>
+        <p id="detailDuration" class="server-status" hidden></p>
+        <section id="detailSummary" class="record-summary" aria-labelledby="detailSummaryTitle" hidden>
+          <h4 id="detailSummaryTitle">Resumen del partido</h4>
+          <p id="detailSummaryText"></p>
+          <svg id="detailChart" class="point-chart" role="img" aria-label="Gráfica de diferencia acumulada de puntos"></svg>
+        </section>
         <div class="export-actions">
           <button id="detailShareButton" class="button button-secondary" type="button">Compartir</button>
           <button id="detailCopyButton" class="button button-secondary" type="button">Copiar</button>
+          <button id="detailImageButton" class="button button-secondary" type="button">Imagen</button>
           <button id="detailPdfButton" class="button button-secondary" type="button">Descargar PDF</button>
           <button id="detailDeleteButton" class="button button-danger" type="button">Borrar partido</button>
         </div>
       </article>
+    </section>
+
+    <section id="statsView" class="content-view" aria-labelledby="statsTitle" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Partidos terminados</p>
+          <h2 id="statsTitle">Estadísticas</h2>
+        </div>
+      </div>
+      <div id="statsList" class="stats-list" aria-live="polite"></div>
+    </section>
+
+    <section id="americanoView" class="content-view" aria-labelledby="americanoTitle" hidden>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Rondas y clasificación</p>
+          <h2 id="americanoTitle">Americano</h2>
+        </div>
+      </div>
+      <p class="americano-intro">Crea un torneo con 4 a 16 jugadores. Los resultados deben sumar los puntos elegidos.</p>
+      <section id="americanoSetup" class="americano-panel" aria-labelledby="americanoSetupTitle">
+        <h3 id="americanoSetupTitle">Nuevo torneo</h3>
+        <div id="americanoPlayers" class="americano-player-fields"></div>
+        <button id="addAmericanoPlayerButton" class="button button-secondary" type="button">Añadir jugador</button>
+        <datalist id="americanoPlayerOptions"></datalist>
+        <div class="americano-options">
+          <label>Puntos por partido
+            <select id="americanoPointsSelect">
+              <option value="16">16 puntos</option>
+              <option value="24" selected>24 puntos</option>
+              <option value="32">32 puntos</option>
+            </select>
+          </label>
+          <label>Pistas
+            <select id="americanoCourtsSelect">
+              <option value="1" selected>1 pista</option>
+              <option value="2">2 pistas</option>
+              <option value="3">3 pistas</option>
+              <option value="4">4 pistas</option>
+            </select>
+          </label>
+        </div>
+        <button id="createAmericanoButton" class="button button-start" type="button">Crear americano</button>
+      </section>
+      <p id="americanoStatus" class="system-note" role="status" aria-live="polite"></p>
+      <section id="americanoTournament" class="americano-panel" aria-live="polite" hidden>
+        <div class="americano-tournament-heading">
+          <h3>Rondas</h3>
+          <button id="finishAmericanoButton" class="button button-danger" type="button">Terminar americano</button>
+        </div>
+        <div id="americanoRounds" class="americano-rounds"></div>
+        <section class="standings-panel" aria-labelledby="americanoStandingsTitle">
+          <div class="americano-tournament-heading">
+            <h3 id="americanoStandingsTitle">Clasificación</h3>
+            <button id="shareAmericanoButton" class="button button-secondary" type="button">Copiar / compartir</button>
+          </div>
+          <div id="americanoStandings" class="standings-list"></div>
+        </section>
+      </section>
     </section>
 
     <section id="printSheet" class="print-sheet" aria-label="Hoja de resultado" hidden>

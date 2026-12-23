@@ -1,18 +1,34 @@
-const CACHE_NAME = "padel-reloj-v2";
+const CACHE_NAME = "padel-reloj-v3";
 const ASSETS = [
   "index.html",
   "app.js",
   "score.js",
   "export.js",
+  "record.js",
+  "summary.js",
+  "stats.js",
+  "card.js",
+  "backup.js",
+  "americano.js",
+  "voice.js",
+  "players.js",
+  "keepalive.js",
+  "ui-stats.js",
+  "ui-card.js",
+  "ui-summary.js",
+  "ui-americano.js",
+  "ui-backup.js",
   "style.css",
   "manifest.webmanifest",
-  "icon.svg"
+  "icon.svg",
+  "sw.js"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(ASSETS.map((file) => new URL(file, self.registration.scope).href)))
+      .then((cache) => cache.addAll(ASSETS.map((file) =>
+        new Request(new URL(file, self.registration.scope).href, { cache: "reload" }))))
       .then(() => self.skipWaiting())
   );
 });
